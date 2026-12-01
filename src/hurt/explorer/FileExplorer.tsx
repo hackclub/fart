@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { FileSource, HurtFile } from '../types'
 import { formatBytes } from '../core/format'
-import { isBomPage, isLibraryPath, pinnedGroups } from '../core/classify'
+import { isBomPage, isLibraryPath, pinnedGroups, type PinGroup } from '../core/classify'
+import { readmeOnshapeLinks, type OnshapeLink } from '../core/onshape'
 import { useBomPagesVersion, usePrepStatus } from '../core/prefetch'
 import { useSizeVersion } from '../core/source'
 import HurtIcon from '../ui/HurtIcon'
@@ -16,6 +17,8 @@ interface Folder {
 }
 
 const SEARCH_LIMIT = 300
+const CAD_GROUP = '3D'
+const BEFORE_CAD = new Set(['Readme', 'Journal'])
 const EXPAND_ROWS = 1500
 
 function buildTree(files: HurtFile[]) {
@@ -65,7 +68,9 @@ export default function FileExplorer({
   const [open, setOpen] = useState<Set<string>>(new Set())
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const sniffed = useBomPagesVersion()
-  const groups = useMemo(() => pinnedGroups(source.files), [source, sniffed, sizes])
+  const pinned = useMemo(() => pinnedGroups(source.files), [source, sniffed, sizes])
+  const onshape = useOnshapeLinks(source, pinned)
+  const groups = useMemo(() => withCadGroup(pinned, onshape.length > 0), [pinned, onshape])
   const tree = useMemo(() => buildTree(source.files), [source])
   const list = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
@@ -238,6 +243,7 @@ export default function FileExplorer({
                   {group.files
                     .filter((f) => all || !f.hidden)
                     .map(({ file, label }) => row(file, 0, label, label ? undefined : file.dir || undefined))}
+                  {group.title === CAD_GROUP && onshape.map((link) => <OnshapeRow key={link.url} link={link} />)}
                   {more > 0 && (
                     <button
                       type="button"
@@ -269,6 +275,49 @@ export default function FileExplorer({
         )}
       </div>
     </div>
+  )
+}
+
+function useOnshapeLinks(source: FileSource, groups: PinGroup[]) {
+  const [links, setLinks] = useState<OnshapeLink[]>([])
+  const readmes =
+    groups
+      .find((g) => g.title === 'Readme')
+      ?.files.filter((f) => !f.hidden)
+      .map((f) => f.file.path)
+      .join('\n') ?? ''
+
+  useEffect(() => {
+    setLinks([])
+    if (!readmes) return
+    const controller = new AbortController()
+    readmeOnshapeLinks(source, readmes.split('\n'), controller.signal).then((found) => {
+      if (!controller.signal.aborted) setLinks(found)
+    })
+    return () => controller.abort()
+  }, [source, readmes])
+
+  return links
+}
+
+function withCadGroup(groups: PinGroup[], needed: boolean) {
+  if (!needed || groups.some((g) => g.title === CAD_GROUP)) return groups
+  const index = groups.findIndex((g) => !BEFORE_CAD.has(g.title))
+  const next = [...groups]
+  next.splice(index < 0 ? next.length : index, 0, { title: CAD_GROUP, files: [] })
+  return next
+}
+
+function OnshapeRow({ link }: { link: OnshapeLink }) {
+  return (
+    <a className="hurt-files__row" href={link.url} target="_blank" rel="noopener noreferrer" title={link.url}>
+      <HurtIcon name="cube" />
+      <span className="hurt-files__name">
+        <span>{link.label ?? 'Onshape document'}</span>
+        <span className="hurt-files__sub">Onshape · opens in a new tab</span>
+      </span>
+      <HurtIcon name="external" />
+    </a>
   )
 }
 

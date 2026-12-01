@@ -218,6 +218,7 @@
   text-align: left;
   cursor: pointer;
 }
+a.hurt-files__row { text-decoration: none; }
 .hurt-files__row:hover { background: var(--panel-wash); color: var(--color-paper); }
 .hurt-files__row.is-selected { background: var(--panel-wash-heavy); border-left-color: var(--color-bone); color: var(--color-paper); }
 .hurt-files__row.is-risky { color: var(--color-warn); }
