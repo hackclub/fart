@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Liam Newbill <98195512+destroyer796@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 13:56:57 -0500
+Subject: [PATCH 4/4] Close a self-intersecting torus face at its real pole
+
+When a face on a self-intersecting torus (major radius smaller than minor) has
+only one wire running around the axis, as in Onshape's DEGENERATE_TOROIDAL_SURFACE
+ogives and lens caps whose tip is a VERTEX_LOOP (which the STEP reader skips on
+tori), ShapeFix_Face::FixMissingSeam adds a degenerated edge at the pole to close
+it. It put that edge at v = PI + phi or v = phi with phi = acos(-R/r), but the
+poles are at v = phi and v = 2*PI - phi, so a wire running in +U was closed at a
+point that is not a pole and the face swept round the outside of the torus. An
+Onshape nose cone 102 mm across came out as a 5.2 m dome.
+
+The edge now goes at the nearest pole on the wire's material side: the next one
+above the wire's v when it runs in +U, the next one below otherwise. Hand-written
+lens and apple caps in every orientation now read with the right shape (6 of 8
+were wrong before), and ten real files with self-intersecting tori, whose faces
+all have two wires, read the same as before.
+
+diff --git a/src/ShapeFix/ShapeFix_Face.cxx b/src/ShapeFix/ShapeFix_Face.cxx
+index 6876f398..6f123e70 100644
+--- a/src/ShapeFix/ShapeFix_Face.cxx
++++ b/src/ShapeFix/ShapeFix_Face.cxx
+@@ -1708,10 +1708,28 @@ Standard_Boolean ShapeFix_Face::FixMissingSeam()
+ 
+     if (ismodeu && anIsDegeneratedTor)
+     {
++      // The poles of a self-intersecting torus lie at v = +-aPhi (mod 2*PI). The wire's material
++      // is on its left, so the face runs from the wire to the nearest pole above it when the wire
++      // goes in +U, and below it otherwise.
+       Standard_Real aRa  = aTorSurf->MajorRadius();
+       Standard_Real aRi  = aTorSurf->MinorRadius();
+       Standard_Real aPhi = ACos(-aRa / aRi);
+-      p.SetCoord(0.0, (ismodeu > 0 ? M_PI + aPhi : aPhi));
++      TopoDS_Shape  aWireFace = myFace.EmptyCopied();
++      B.Add(aWireFace, w1);
++      Standard_Real aWU1, aWU2, aWV1, aWV2;
++      ShapeAnalysis::GetFaceUVBounds(TopoDS::Face(aWireFace), aWU1, aWU2, aWV1, aWV2);
++      const Standard_Real aWireV = 0.5 * (aWV1 + aWV2);
++      Standard_Real       aPoleV = 0.0;
++      for (Standard_Integer aSide = 0; aSide < 2; ++aSide)
++      {
++        const Standard_Real aBase  = aSide == 0 ? aPhi : -aPhi;
++        const Standard_Real aTurns = Floor((aWireV - aBase) / (2. * M_PI));
++        const Standard_Real aCandidate =
++          aBase + 2. * M_PI * (ismodeu > 0 ? aTurns + 1. : aTurns);
++        if (aSide == 0 || (ismodeu > 0 ? aCandidate < aPoleV : aCandidate > aPoleV))
++          aPoleV = aCandidate;
++      }
++      p.SetCoord(0.0, aPoleV);
+ 
+       Standard_Real aXCoord = -ismodeu;
+       d.SetCoord(aXCoord, 0.);

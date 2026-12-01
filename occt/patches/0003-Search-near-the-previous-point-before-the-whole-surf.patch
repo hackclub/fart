@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Liam Newbill <98195512+destroyer796@users.noreply.github.com>
 Date: Sat, 21 Nov 2026 16:05:52 -0500
-Subject: [PATCH 3/3] Search near the previous point before the whole surface
+Subject: [PATCH 3/4] Search near the previous point before the whole surface
  when projecting edge points
 
 ShapeAnalysis_Surface::NextValueOfUV falls back to ValueOfUV, an Extrema search

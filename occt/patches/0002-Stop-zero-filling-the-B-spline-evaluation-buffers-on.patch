@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Liam Newbill <98195512+destroyer796@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 17:10:43 -0500
-Subject: [PATCH 2/3] Stop zero-filling the B-spline evaluation buffers on
+Subject: [PATCH 2/4] Stop zero-filling the B-spline evaluation buffers on
  every call
 
 OpenCascade 7.9 value-initialises the stack buffers in BSplSLib_DataContainer,
