@@ -1,15 +1,15 @@
 # FART
 
-**Fabricate Awesome Review Tool.** Open any public GitHub hardware repository and browse its files in the browser: STEP/IGES/BREP, Fusion 360 `.f3d`/`.f3z`, SolidWorks and Parasolid bodies, KiCad, Eagle, Altium, EasyEDA, LibrePCB, Fritzing, Gerbers, interactive BOMs, DXF/DWG, PDFs, Office files, archives and more.
+**Fabricate Awesome Review Tool.** Open any public GitHub, GitLab.com or Codeberg hardware repository and browse its files in the browser: STEP/IGES/BREP, Fusion 360 `.f3d`/`.f3z`, SolidWorks and Parasolid bodies, KiCad, Eagle, Altium, EasyEDA, LibrePCB, Fritzing, Gerbers, interactive BOMs, DXF/DWG, PDFs, Office files, archives and more.
 
-Live at **https://fart.hackclub.com**. Link straight to a repository with `https://fart.hackclub.com/<owner>/<repo>`.
+Live at **https://fart.hackclub.com**. Link straight to a repository with `https://fart.hackclub.com/<owner>/<repo>` for GitHub, or lead with the host: `https://fart.hackclub.com/gitlab.com/<group>/<project>`, `https://fart.hackclub.com/codeberg.org/<owner>/<repo>`.
 
 FART started as the file viewer reviewers use in [Fabricate](https://fabricate.hackclub.com), a Hack Club program, and was split out so anyone can use it.
 
 ## How it works
 
-- Files are parsed in the browser, in Web Workers. Bytes come straight from `raw.githubusercontent.com` (and `media.githubusercontent.com` for Git LFS) and are cached in IndexedDB. Files are prepared in the background so they open instantly.
-- The Node server (`server/`) serves the built app and a small JSON API that reads file lists, commits and diffs from the GitHub API, with an in-memory cache and per-IP rate limits. Only public repositories are opened.
+- Files are parsed in the browser, in Web Workers. Bytes come straight from `raw.githubusercontent.com` (and `media.githubusercontent.com` for Git LFS), or from the GitLab and Codeberg APIs (`src/hurt/core/hosts.ts`), and are cached in IndexedDB. Files are prepared in the background so they open instantly.
+- The Node server (`server/`) serves the built app and a small JSON API that reads file lists, commits and diffs from each host's API (`server/github.ts`, `gitlab.ts`, `forgejo.ts`, picked by `server/repos.ts`), with an in-memory cache and per-IP rate limits. Only public repositories are opened. Repositories on other hosts answer at `/api/repos/<host>/<path>/-/<action>`.
 - STEP/IGES/BREP files too large for the in-browser OpenCascade reader are converted to GLB on the server by `vendor/step2glb`, one at a time, under a memory cap (`CONVERT_MEMORY_MB`, 3 GB by default).
 
 ## Themes
@@ -33,7 +33,7 @@ Server-side conversion needs `step2glb`: build it with `sh vendor/step2glb/build
 
 ## Deploying
 
-The `Dockerfile` builds the app and the converter and runs `node server/index.ts` on port 3000 as a non-root user. It is deployed on Hack Club's Orchard. Set `GITHUB_TOKEN` as a secret: a fine-grained token with public-repository read access only. Give the pod about 4 GiB of memory for the converter. See `.env.example` for the other settings.
+The `Dockerfile` builds the app and the converter and runs `node server/index.ts` on port 3000 as a non-root user. It is deployed on Hack Club's Orchard. Set `GITHUB_TOKEN` as a secret: a fine-grained token with public-repository read access only. `GITLAB_TOKEN` (a `read_api` token) is optional, but GitLab.com limits unauthenticated API calls per IP tightly. `CODEBERG_TOKEN` is optional. Give the pod about 4 GiB of memory for the converter. See `.env.example` for the other settings.
 
 Fabricate and Half Life don't run the converter themselves; they send their reviewers' models here. Each has its own secret in `CONVERT_TOKENS` and calls `POST /api/repos/:owner/:name/convert?sha=&path=` until it answers `{"state":"done"}` (or `failed`, with an `error`), then downloads the GLB from `GET …/converted` with the same query. Keep these two endpoints, their query and the `state`/`message`/`error` JSON working as they are, or update both apps in the same change.
 

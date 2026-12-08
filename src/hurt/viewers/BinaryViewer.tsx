@@ -170,7 +170,7 @@ export default function BinaryViewer({ file, source }: ViewerProps) {
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                Open on GitHub
+                Open on {source.site ?? 'GitHub'}
               </a>
             )}
           </div>

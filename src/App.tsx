@@ -43,7 +43,7 @@ function RepoPicker({ initial, collapsible }: { initial: string; collapsible: bo
       onSubmit={(e) => {
         e.preventDefault()
         const repo = repoFrom(value)
-        if (!repo) return setError("That isn't a GitHub repository link.")
+        if (!repo) return setError("That isn't a GitHub, GitLab or Codeberg repository link.")
         setError(null)
         if (collapsible) setOpen(false)
         navigate(repo)
@@ -55,8 +55,8 @@ function RepoPicker({ initial, collapsible }: { initial: string; collapsible: bo
       <input
         type="text"
         inputMode="url"
-        placeholder="GitHub repository link"
-        aria-label="GitHub repository link"
+        placeholder="GitHub, GitLab or Codeberg repository link"
+        aria-label="GitHub, GitLab or Codeberg repository link"
         autoFocus
         value={value}
         onFocus={(e) => value === initial && e.currentTarget.select()}
@@ -116,7 +116,8 @@ export default function App() {
       <h1 className="home__title">FART</h1>
       <p className="home__name">Fabricate Awesome Review Tool</p>
       <p className="home__lead">
-        Paste a public GitHub repository link to browse its CAD models, PCBs, schematics and documents in the browser.
+        Paste a public GitHub, GitLab or Codeberg repository link to browse its CAD models, PCBs, schematics and
+        documents in the browser.
       </p>
       <RepoPicker initial="" collapsible={false} />
       <footer className="home__footer">

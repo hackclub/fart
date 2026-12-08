@@ -1,44 +1,24 @@
-import { Cache } from './cache.ts'
+import { SHA, cached, encodePath, parseJson, request, type RepoFiles, type Snapshot } from './http.ts'
+import { COMPARE_FILE_LIMIT, compareFile } from './diff.ts'
 
 const API = 'https://api.github.com'
-const USER_AGENT = 'fart.hackclub.com'
 const REPO = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/
-const SHA = /^[0-9a-f]{7,40}$/i
 const ATTACHMENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const MAX_BODY_BYTES = 1024 * 1024
-const TIMEOUT_MS = 15_000
 
 const MINUTE = 60 * 1000
 const BRANCH_TTL = 60 * MINUTE
 const HEAD_TTL = MINUTE
 const SNAPSHOT_TTL = 24 * 60 * MINUTE
 const RENDERED_TTL = 2 * MINUTE
-const COMPARE_FILE_LIMIT = 300
-const PATCH_LIMIT = 100 * 1024
 const COMMIT_PAGE = 100
-
-const cache = new Cache(Number(process.env.CACHE_MB ?? 256) * 1024 * 1024)
-
-export interface Snapshot {
-  repo: string
-  branch: string | null
-  sha: string
-  truncated: boolean
-  files: { path: string; size: number; submodule?: boolean }[]
-}
 
 export function validRepo(repo: string) {
   return REPO.test(repo)
 }
 
-export function encodePath(path: string) {
-  return path
-    .split('/')
-    .map((part) => encodeURIComponent(part))
-    .join('/')
-}
-
-export class RepoFiles {
+export class GitHubRepo implements RepoFiles {
+  readonly site = 'GitHub'
   readonly repo: string
 
   constructor(repo: string) {
@@ -46,7 +26,8 @@ export class RepoFiles {
   }
 
   async isPublic() {
-    return (await this.#metadata())?.private === false
+    const metadata = await this.#metadata()
+    return metadata ? metadata.private === false : null
   }
 
   async snapshot(): Promise<Snapshot | null> {
@@ -90,7 +71,7 @@ export class RepoFiles {
       return {
         total_commits: Number(data.total_commits) || 0,
         truncated: files.length >= COMPARE_FILE_LIMIT,
-        files: files.map(compareEntry),
+        files: files.map(compareFile),
       }
     })
   }
@@ -108,6 +89,14 @@ export class RepoFiles {
       `https://private-user-images\\.githubusercontent\\.com/\\d+/\\d+-${id}\\.\\w+\\?jwt=[\\w.-]+`,
     )
     return html?.match(pattern)?.[0] ?? null
+  }
+
+  rawUrl(sha: string, path: string) {
+    return `https://raw.githubusercontent.com/${this.repo}/${sha}/${encodePath(path)}`
+  }
+
+  mediaUrl(sha: string, path: string) {
+    return `https://media.githubusercontent.com/media/${this.repo}/${sha}/${encodePath(path)}`
   }
 
   async #metadata() {
@@ -131,7 +120,7 @@ export class RepoFiles {
   }
 
   #cached<T>(key: string[], ttl: number, load: () => Promise<T | null>) {
-    return cache.fetch<T>(JSON.stringify(['repo', this.repo, ...key]), ttl, load)
+    return cached(this.repo, key, ttl, load)
   }
 }
 
@@ -171,24 +160,10 @@ function commitEntry(commit: GitCommit) {
   }
 }
 
-function compareEntry(file: GitCompareFile) {
-  const patch = Buffer.from(file.patch ?? '', 'utf8')
-  return {
-    filename: file.filename,
-    previous_filename: file.previous_filename ?? null,
-    status: file.status,
-    additions: Number(file.additions) || 0,
-    deletions: Number(file.deletions) || 0,
-    patch: patch.length ? patch.subarray(0, PATCH_LIMIT).toString('utf8').replace(/�+$/, '') : null,
-    patch_truncated: patch.length > PATCH_LIMIT,
-  }
-}
-
 function headers(extra: Record<string, string> = {}) {
   const token = process.env.GITHUB_TOKEN
   return {
     Accept: 'application/vnd.github+json',
-    'User-Agent': USER_AGENT,
     'X-GitHub-Api-Version': '2022-11-28',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...extra,
@@ -196,41 +171,10 @@ function headers(extra: Record<string, string> = {}) {
 }
 
 async function apiGet<T>(path: string): Promise<T | null> {
-  const text = await getText(`${API}${path}`)
-  if (text === null) return null
-  try {
-    return JSON.parse(text) as T
-  } catch {
-    return null
-  }
+  return parseJson<T>(await getText(`${API}${path}`))
 }
 
 async function getText(url: string, extra: Record<string, string> = {}): Promise<string | null> {
-  try {
-    const response = await fetch(url, { headers: headers(extra), signal: AbortSignal.timeout(TIMEOUT_MS) })
-    if (!response.ok) {
-      if (response.status !== 404) log('github_api_error', { url, status: response.status })
-      await response.body?.cancel()
-      return null
-    }
-    return await readCapped(response, MAX_BODY_BYTES * (url.includes('/git/trees/') ? 64 : 1))
-  } catch (error) {
-    log('github_api_error', { url, error: error instanceof Error ? error.message : String(error) })
-    return null
-  }
-}
-
-async function readCapped(response: Response, limit: number) {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of response.body ?? []) {
-    total += chunk.byteLength
-    if (total > limit) throw new Error(`Response over ${limit} bytes`)
-    chunks.push(Buffer.from(chunk))
-  }
-  return Buffer.concat(chunks).toString('utf8')
-}
-
-export function log(event: string, data: Record<string, unknown> = {}) {
-  console.log(JSON.stringify({ event, at: new Date().toISOString(), ...data }))
+  const limit = MAX_BODY_BYTES * (url.includes('/git/trees/') ? 64 : 1)
+  return (await request(url, { event: 'github_api_error', headers: headers(extra), limit }))?.text ?? null
 }

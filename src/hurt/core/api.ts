@@ -13,12 +13,13 @@ export interface RepoEndpoints {
 }
 
 export function repoEndpoints(repo: string): RepoEndpoints {
-  return endpointsAt(`/api/repos/${repo.split('/').map(encodeURIComponent).join('/')}`)
+  const files = `/api/repos/${repo.split('/').map(encodeURIComponent).join('/')}`
+  return endpointsAt(files, repo.split('/')[0].includes('.') ? `${files}/-` : files)
 }
 
-function endpointsAt(base: string): RepoEndpoints {
+function endpointsAt(files: string, base: string): RepoEndpoints {
   return {
-    files: base,
+    files,
     commits: `${base}/commits`,
     compare: `${base}/compare`,
     convert: `${base}/convert`,

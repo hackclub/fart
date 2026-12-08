@@ -8,7 +8,7 @@ import { Readable, Transform } from 'node:stream'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { pipeline } from 'node:stream/promises'
 import { createInterface } from 'node:readline'
-import { encodePath, log } from './github.ts'
+import { log, type RepoFiles } from './http.ts'
 
 const EXTENSIONS = new Set(['step', 'stp', 'iges', 'igs', 'brep', 'brp'])
 const MB = 1024 * 1024
@@ -43,7 +43,7 @@ export interface Status {
 class Failure extends Error {}
 
 const states = new Map<string, Status>()
-const queue: { key: string; repo: string; sha: string; path: string; priority: boolean }[] = []
+const queue: { key: string; files: RepoFiles; sha: string; path: string; priority: boolean }[] = []
 let running = false
 
 export function converter() {
@@ -76,15 +76,15 @@ export function status(repo: string, sha: string, path: string): Status | null {
 }
 
 // Priority jobs (from CONVERT_TOKENS callers) skip the queue cap and wait only behind other priority jobs.
-export function start(repo: string, sha: string, path: string, priority = false): Status | { error: string } {
-  const current = status(repo, sha, path)
+export function start(files: RepoFiles, sha: string, path: string, priority = false): Status | { error: string } {
+  const current = status(files.repo, sha, path)
   if (current) return publicStatus(current)
   if (!priority && queue.length >= MAX_QUEUE)
     return { error: 'The server is busy converting other models. Try again in a few minutes.' }
-  const key = keyFor(repo, sha, path)
+  const key = keyFor(files.repo, sha, path)
   states.set(key, { state: 'queued', message: 'Waiting for the server' })
   const at = priority ? queue.findIndex((job) => !job.priority) : -1
-  queue.splice(at < 0 ? queue.length : at, 0, { key, repo, sha, path, priority })
+  queue.splice(at < 0 ? queue.length : at, 0, { key, files, sha, path, priority })
   void drain()
   return publicStatus(states.get(key)!)
 }
@@ -103,20 +103,21 @@ async function drain() {
   if (running) return
   running = true
   try {
-    for (let job = queue.shift(); job; job = queue.shift()) await run(job.key, job.repo, job.sha, job.path)
+    for (let job = queue.shift(); job; job = queue.shift()) await run(job.key, job.files, job.sha, job.path)
   } finally {
     running = false
   }
 }
 
-async function run(key: string, repo: string, sha: string, path: string) {
+async function run(key: string, files: RepoFiles, sha: string, path: string) {
+  const repo = files.repo
   const dir = await mkdtemp(join(tmpdir(), 'fart-model-'))
   const progress = (message: string) => states.set(key, { state: 'working', message })
   try {
     const input = join(dir, `model.${extname(path).slice(1).toLowerCase()}`)
     const output = join(dir, 'model.glb')
     progress('Downloading the file on the server')
-    await download(repo, sha, path, input)
+    await download(files, sha, path, input)
     await convert(input, output, dir, progress)
     progress('Storing the converted model')
     const stored = await store(output)
@@ -132,30 +133,29 @@ async function run(key: string, repo: string, sha: string, path: string) {
   }
 }
 
-async function download(repo: string, sha: string, path: string, target: string) {
-  const file = `${repo}/${sha}/${encodePath(path)}`
-  await fetchTo(`https://raw.githubusercontent.com/${file}`, target)
+async function download(files: RepoFiles, sha: string, path: string, target: string) {
+  await fetchTo(files.rawUrl(sha, path), target, files.site)
   const pointer = await lfsPointer(target)
   if (!pointer) return
   if (pointer.size > MAX_BYTES)
     throw new Failure(`This file is ${Math.floor(pointer.size / MB)} MB, too large for the server to convert.`)
-  await fetchTo(`https://media.githubusercontent.com/media/${file}`, target)
+  await fetchTo(files.mediaUrl(sha, path), target, files.site)
   const digest = createHash('sha256')
   await pipeline(createReadStream(target), digest)
   if (digest.digest('hex') !== pointer.oid)
-    throw new Failure('GitHub sent a Git LFS file that does not match its checksum.')
+    throw new Failure(`${files.site} sent a Git LFS file that does not match its checksum.`)
 }
 
-async function fetchTo(url: string, target: string) {
+async function fetchTo(url: string, target: string, site: string) {
   let response: Response
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(10 * 60 * 1000) })
   } catch (error) {
-    throw new Failure(`Downloading the file from GitHub failed: ${error instanceof Error ? error.message : error}`)
+    throw new Failure(`Downloading the file from ${site} failed: ${error instanceof Error ? error.message : error}`)
   }
   if (!response.ok || !response.body) {
     await response.body?.cancel()
-    throw new Failure(`GitHub would not hand over this file (${response.status}).`)
+    throw new Failure(`${site} would not hand over this file (${response.status}).`)
   }
   let received = 0
   const cap = new Transform({
@@ -170,7 +170,7 @@ async function fetchTo(url: string, target: string) {
     await pipeline(Readable.fromWeb(response.body as WebReadableStream), cap, createWriteStream(target))
   } catch (error) {
     if (error instanceof Failure) throw error
-    throw new Failure(`Downloading the file from GitHub failed: ${error instanceof Error ? error.message : error}`)
+    throw new Failure(`Downloading the file from ${site} failed: ${error instanceof Error ? error.message : error}`)
   }
 }
 

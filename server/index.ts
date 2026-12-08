@@ -2,7 +2,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize, resolve, sep } from 'node:path'
-import { RepoFiles, log, validRepo } from './github.ts'
+import { log, type RepoFiles } from './http.ts'
+import { openRepo } from './repos.ts'
 import * as conversion from './conversion.ts'
 import { RateLimit } from './rateLimit.ts'
 
@@ -10,6 +11,7 @@ const PORT = Number(process.env.PORT ?? 3000)
 const DIST = resolve(import.meta.dirname, '../dist')
 const MINUTE = 60 * 1000
 const FULL_SHA = /^[0-9a-f]{40}$/
+const ACTIONS = new Set(['commits', 'compare', 'convert', 'converted', 'attachment'])
 // Bearer tokens for apps (Fabricate, Half Life) that convert on behalf of their own reviewers.
 const CONVERT_TOKENS = (process.env.CONVERT_TOKENS ?? '')
   .split(',')
@@ -66,11 +68,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 }
 
 async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
-  const match = url.pathname.match(
-    /^\/api\/repos\/([^/]+)\/([^/]+)(?:\/(commits|compare|convert|converted|attachment))?$/,
-  )
-  if (!match) return json(res, 404, { error: 'Not found.' })
-  const [, owner, name, action = 'files'] = match
+  const route = apiRoute(url.pathname)
+  if (!route) return json(res, 404, { error: 'Not found.' })
+  const { segments, action } = route
   const method = action === 'convert' ? 'POST' : 'GET'
   if (req.method !== method && !(method === 'GET' && req.method === 'HEAD'))
     return json(res, 405, { error: 'Method not allowed.' })
@@ -82,20 +82,25 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     return json(res, 401, { error: 'FART does not recognise the token this app sent.' })
   if (!trusted && !limits.api.allow(ip)) return json(res, 429, { error: 'Too many requests, slow down.' })
 
-  const repo = `${safeDecode(owner)}/${safeDecode(name)}`
-  if (!validRepo(repo)) return json(res, 404, { error: "That isn't a GitHub repository." })
-  const files = new RepoFiles(repo)
-  if (!(await files.isPublic())) return json(res, 404, { error: 'Only public GitHub repositories can be opened here.' })
+  const files = openRepo(segments)
+  if (!files) return json(res, 404, { error: "That isn't a repository FART can open." })
+  const visible = await files.isPublic()
+  if (visible === null) return found(res, files, null)
+  if (!visible) return json(res, 404, { error: `Only public ${files.site} repositories can be opened here.` })
 
   switch (action) {
     case 'files':
-      return found(res, await files.snapshot())
+      return found(res, files, await files.snapshot())
     case 'commits': {
       const history = await files.commits()
-      return history ? json(res, 200, { ...history, ships: [] }) : found(res, null)
+      return history ? json(res, 200, { ...history, ships: [] }) : found(res, files, null)
     }
     case 'compare':
-      return found(res, await files.compare(url.searchParams.get('base') ?? '', url.searchParams.get('head') ?? ''))
+      return found(
+        res,
+        files,
+        await files.compare(url.searchParams.get('base') ?? '', url.searchParams.get('head') ?? ''),
+      )
     case 'attachment': {
       const target = await files.attachmentUrl(url.searchParams.get('path') ?? '', url.searchParams.get('id') ?? '')
       if (!target) return text(res, 404, 'Not found')
@@ -139,7 +144,7 @@ async function convertAction(
     const current = conversion.status(files.repo, sha, path)
     if (!current && !trusted && !limits.convert.allow(ip))
       return json(res, 429, { error: 'You have converted a lot of models recently. Try again later.' })
-    const result = conversion.start(files.repo, sha, path, trusted)
+    const result = conversion.start(files, sha, path, trusted)
     return json(res, 'state' in result ? 200 : 503, result)
   }
 
@@ -193,7 +198,7 @@ function contentSecurityPolicy(html: string) {
     "font-src 'self' data: https://cdn.fontshare.com",
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob: https:",
-    "connect-src 'self' blob: https://raw.githubusercontent.com https://media.githubusercontent.com",
+    "connect-src 'self' blob: https://raw.githubusercontent.com https://media.githubusercontent.com https://gitlab.com https://codeberg.org",
   ].join('; ')
 }
 
@@ -214,9 +219,25 @@ function clientIp(req: IncomingMessage) {
   return value?.split(',')[0].trim() || req.socket.remoteAddress || 'unknown'
 }
 
-function found(res: ServerResponse, data: unknown) {
+// GitHub repositories also answer at `/api/repos/owner/name/action`, which Fabricate and Half Life rely on.
+function apiRoute(pathname: string) {
+  if (!pathname.startsWith('/api/repos/')) return null
+  const segments = pathname.slice('/api/repos/'.length).split('/').map(safeDecode)
+  const dash = segments.indexOf('-')
+  if (dash >= 0) {
+    const action = segments.slice(dash + 1)
+    return action.length === 1 && ACTIONS.has(action[0])
+      ? { segments: segments.slice(0, dash), action: action[0] }
+      : null
+  }
+  if (segments.length === 3 && !segments[0].includes('.') && ACTIONS.has(segments[2]))
+    return { segments: segments.slice(0, 2), action: segments[2] }
+  return { segments, action: 'files' }
+}
+
+function found(res: ServerResponse, files: RepoFiles, data: unknown) {
   if (data) return json(res, 200, data)
-  return json(res, 404, { error: "Couldn't read this repository from GitHub." })
+  return json(res, 404, { error: `Couldn't read this repository from ${files.site}.` })
 }
 
 function json(res: ServerResponse, status: number, data: unknown) {
