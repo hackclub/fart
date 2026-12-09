@@ -19,6 +19,8 @@ interface Selection {
   file: HurtFile
 }
 
+const NO_RAW = new Set<HurtFile['kind']>(['text', 'binary', 'submodule'])
+
 export default function Hurt({ repo, tools }: { repo: string; tools?: ReactNode }) {
   const endpoints = useMemo(() => repoEndpoints(repo), [repo])
   const loaded = useLoad(() => loadRepo(endpoints), [endpoints.files])
@@ -70,6 +72,7 @@ function Browser({
   const [sidebar, setSidebar] = useState(true)
   const [sideWidth, setSideWidth] = useStoredWidth('hurt:side-width', 304)
   const [fullscreen, setFullscreen] = useState(false)
+  const [rawKey, setRawKey] = useState<string | null>(null)
 
   useEffect(() => preprocess(source, 0), [source])
 
@@ -118,6 +121,9 @@ function Browser({
   const side = sidebar && panel !== 'repo'
   const external = panel === 'repo' ? repoUrl(source, repoPath) : selection?.source.webUrl?.(selection.file.path)
   const site = (panel === 'repo' ? source.site : selection?.source.site) ?? 'GitHub'
+  const selectedKey = selection ? `${selection.source.id}|${selection.file.path}` : null
+  const raw = selectedKey !== null && rawKey === selectedKey
+  const canRaw = panel === 'files' && !!selection && selection.file.size > 0 && !NO_RAW.has(selection.file.kind)
 
   return (
     <div ref={root} className={fullscreen ? 'hurt is-fullscreen' : 'hurt'}>
@@ -163,6 +169,14 @@ function Browser({
           >
             Changes
           </button>
+          {canRaw && (
+            <ToolButton
+              icon="code"
+              label={raw ? 'Show in the viewer' : 'Show the raw file'}
+              active={raw}
+              onClick={() => setRawKey(raw ? null : selectedKey)}
+            />
+          )}
           {external && (
             <a
               className="hurt-tool"
@@ -234,7 +248,8 @@ function Browser({
                 </nav>
               )}
               <Viewer
-                key={`${selection.source.id}|${selection.file.path}`}
+                key={selectedKey}
+                raw={raw}
                 file={selection.file}
                 source={selection.source}
                 onOpen={(path, inner) =>
