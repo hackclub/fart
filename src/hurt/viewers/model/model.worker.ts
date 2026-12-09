@@ -413,6 +413,10 @@ async function readFcstd({ bytes }: Record<string, unknown>, progress: (message:
   for (const block of xmlElements(doc, '<Object name="', '</Object>')) {
     const object = fcObject(block, types)
     objects.set(object.name, object)
+    if (!gui) {
+      const visibility = xmlProperty(block, 'Visibility')
+      if (!visibility || /<Bool value="true"/.test(visibility)) visible.add(object.name)
+    }
   }
   const parent = new Map<string, string>()
   for (const object of objects.values())
