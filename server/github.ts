@@ -1,4 +1,4 @@
-import { SHA, cached, encodePath, parseJson, request, type RepoFiles, type Snapshot } from './http.ts'
+import { FULL_SHA, REF, SHA, cached, encodePath, parseJson, request, type RepoFiles, type Snapshot } from './http.ts'
 import { COMPARE_FILE_LIMIT, compareFile } from './diff.ts'
 
 const API = 'https://api.github.com'
@@ -30,8 +30,8 @@ export class GitHubRepo implements RepoFiles {
     return metadata ? metadata.private === false : null
   }
 
-  async snapshot(): Promise<Snapshot | null> {
-    const head = await this.#headSha()
+  async snapshot(ref?: string): Promise<Snapshot | null> {
+    const head = ref ? await this.#resolve(ref) : await this.#headSha()
     if (!head) return null
     return this.#cached(['snapshot', head], SNAPSHOT_TTL, async () => {
       const tree = await apiGet<{ tree?: unknown; truncated?: boolean }>(
@@ -105,6 +105,15 @@ export class GitHubRepo implements RepoFiles {
       return data && typeof data === 'object'
         ? { branch: data.default_branch ?? null, private: data.private !== false }
         : null
+    })
+  }
+
+  async #resolve(ref: string) {
+    if (FULL_SHA.test(ref)) return ref.toLowerCase()
+    if (!REF.test(ref)) return null
+    return this.#cached(['ref', ref], SHA.test(ref) ? SNAPSHOT_TTL : HEAD_TTL, async () => {
+      const data = await apiGet<{ sha?: string }>(`/repos/${this.repo}/commits/${encodePath(ref)}`)
+      return data?.sha ?? null
     })
   }
 

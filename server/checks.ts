@@ -116,6 +116,46 @@ async function run({ key, files, sha, stem, sizes }: (typeof queue)[number]) {
   }
 }
 
+const designs = new Map<string, { at: number; design: Promise<Awaited<ReturnType<typeof collect>>> }>()
+const DESIGN_TTL = 10 * 60 * 1000
+
+// Draws a design with the KiCad worker for AI reviewers (see the worker's /render).
+export async function draw(files: RepoFiles, sha: string, path: string, output: object) {
+  if (!WORKER) throw new Failure("Drawing KiCad designs on the server isn't set up here.")
+  const key = JSON.stringify([files.repo, sha, stemOf(path)])
+  for (const [k, v] of designs) if (Date.now() - v.at > DESIGN_TTL) designs.delete(k)
+  let entry = designs.get(key)
+  if (!entry) {
+    entry = { at: Date.now(), design: collect(files, sha, stemOf(path), null) }
+    designs.set(key, entry)
+    entry.design.catch(() => designs.delete(key))
+    if (designs.size > 6) designs.delete(designs.keys().next().value!)
+  }
+  const design = await entry.design
+  let response: Response
+  try {
+    response = await fetch(`${WORKER}/render`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(process.env.KICAD_TOKEN ? { Authorization: `Bearer ${process.env.KICAD_TOKEN}` } : {}),
+      },
+      body: JSON.stringify({ ...design, output }),
+      signal: AbortSignal.timeout(WORKER_TIMEOUT_MS),
+    })
+  } catch (error) {
+    log('kicad_worker_error', { error: error instanceof Error ? error.message : String(error) })
+    throw new Failure('The KiCad server is not answering. Try again in a few minutes.')
+  }
+  const body = (await response.json().catch(() => null)) as {
+    error?: string
+    kicad?: string | null
+    outputs?: { name: string; type: string; data: string }[]
+  } | null
+  if (!response.ok || !body?.outputs) throw new Failure(body?.error ?? 'The KiCad server could not draw this design.')
+  return { kicad: body.kicad ?? null, outputs: body.outputs }
+}
+
 async function collect(files: RepoFiles, sha: string, stem: string, sizes: Map<string, number> | null) {
   const texts: Record<string, string> = {}
   let total = 0

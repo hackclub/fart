@@ -53,4 +53,9 @@ export default defineConfig({
   worker: {
     format: 'es',
   },
+  build: {
+    rollupOptions: {
+      input: { main: resolve(root, 'index.html'), agent: resolve(root, 'agent.html') },
+    },
+  },
 })

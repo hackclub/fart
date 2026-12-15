@@ -40,18 +40,22 @@ const repos = new Map<string, { at: number; promise: Promise<LoadedRepo> }>()
 export function loadRepo(endpoints: RepoEndpoints): Promise<LoadedRepo> {
   const hit = repos.get(endpoints.files)
   if (hit && Date.now() - hit.at < SNAPSHOT_TTL_MS) return hit.promise
-  const promise = getJson<SnapshotData>(endpoints.files).then((snapshot) => {
-    const source: FileSource = {
-      ...repoSource(snapshot),
-      convert: (path, options) => convertOnServer(endpoints, snapshot.sha, path, options),
-      check: (path, options) => checkOnServer(endpoints, snapshot.sha, path, options),
-      attachmentUrl: (path, id) => `${endpoints.attachment}?${new URLSearchParams({ path, id })}`,
-    }
-    return { snapshot, source }
-  })
+  const promise = getJson<SnapshotData>(endpoints.files).then((snapshot) => ({
+    snapshot,
+    source: snapshotSource(endpoints, snapshot),
+  }))
   repos.set(endpoints.files, { at: Date.now(), promise })
   promise.catch(() => repos.delete(endpoints.files))
   return promise
+}
+
+export function snapshotSource(endpoints: RepoEndpoints, snapshot: SnapshotData): FileSource {
+  return {
+    ...repoSource(snapshot),
+    convert: (path, options) => convertOnServer(endpoints, snapshot.sha, path, options),
+    check: (path, options) => checkOnServer(endpoints, snapshot.sha, path, options),
+    attachmentUrl: (path, id) => `${endpoints.attachment}?${new URLSearchParams({ path, id })}`,
+  }
 }
 
 export function loadCommits(endpoints: RepoEndpoints, signal?: AbortSignal) {

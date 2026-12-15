@@ -5,6 +5,8 @@ const TIMEOUT_MS = 15_000
 
 export const USER_AGENT = 'fart.hackclub.com'
 export const SHA = /^[0-9a-f]{7,40}$/i
+export const FULL_SHA = /^[0-9a-f]{40}$/i
+export const REF = /^(?!.*\.\.)(?!\/)[A-Za-z0-9._\/-]{1,200}$/
 export const cache = new Cache(Number(process.env.CACHE_MB ?? 256) * 1024 * 1024)
 
 export interface Snapshot {
@@ -26,7 +28,8 @@ export interface RepoFiles {
   readonly repo: string
   readonly site: string
   isPublic(): Promise<boolean | null>
-  snapshot(): Promise<Snapshot | null>
+  // `ref` is a commit SHA, branch or tag; without it the default branch's latest commit.
+  snapshot(ref?: string): Promise<Snapshot | null>
   commits(): Promise<{ commits: CommitEntry[]; complete: boolean } | null>
   compare(base: string, head: string): Promise<unknown>
   attachmentUrl(path: string, id: string): Promise<string | null>

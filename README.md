@@ -34,9 +34,29 @@ Server-side conversion needs `step2glb`: build it with `sh vendor/step2glb/build
 
 `npm run check` type-checks, `npm run format` formats, `npm run build` builds `dist/`, and `npm start` serves it.
 
+## AI agent tools
+
+`POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server (Streamable HTTP, JSON replies, no sessions) that lets AI agents review hardware repositories with FART's readers. It needs a bearer token from `AGENT_TOKENS` or `CONVERT_TOKENS`.
+
+| Tool | What it does |
+| --- | --- |
+| `repo_overview`, `list_files`, `read_file` | Files grouped the way a reviewer reads them, empty files and LFS pointers flagged, text with line numbers |
+| `view_file` | A screenshot of any file in FART's own viewer (images, PDFs, EasyEDA/Altium/EAGLE/Fritzing/LibrePCB, gerbers, iBOMs, DXF, Office, archives) |
+| `model_info` | A 3D model's units, size, assembly tree, joints and parts table, with each part's id and a guessed category (board, electronics, hardware, mechanical) |
+| `render_model` | Rendered views with camera, projection, isolate/hide/highlight, x-ray, section cuts, explode, joint positions, id labels, category colours and annotations |
+| `measure_model`, `check_interference` | Clearances and closest points between parts; crossing parts with estimated overlap volume, contacts and duplicates |
+| `pcb_info`, `render_pcb`, `kicad_checks` | KiCad summaries (outline, layers, footprints, routing, nets, schematic BOM, schematic/board parity), pictures drawn by KiCad, DRC and ERC |
+| `list_commits`, `compare_commits` | History and what changed between two commits |
+
+Every tool takes `repo` and an optional `ref` (commit, branch or tag), so a review can pin one commit.
+
+The server drives a headless Chromium (`server/agent/browser.ts`) that loads `agent.html` (`src/agent/`) from a second, loopback-only port (`AGENT_PORT`), so the page's own API calls are trusted without a token. Each open model keeps its own tab (`AGENT_MODEL_TABS`), and Chromium stops when idle. Chromium runs without its sandbox (containers don't allow it) and with none of the server's environment, and FART's viewers strip scripts from repository HTML. KiCad pictures come from the KiCad worker's `/render`.
+
+To try it locally, `npm run build`, start the server with `CHROMIUM_PATH` and a token in `AGENT_TOKENS`, and add it to an MCP client, for example `claude mcp add --transport http fart http://localhost:3000/mcp --header "Authorization: Bearer <token>"`.
+
 ## Deploying
 
-The `Dockerfile` builds the app and the converter and runs `node server/index.ts` on port 3000 as a non-root user. It is deployed on Hack Club's Orchard. Set `GITHUB_TOKEN` as a secret: a fine-grained token with public-repository read access only. `GITLAB_TOKEN` (a `read_api` token) is optional, but GitLab.com limits unauthenticated API calls per IP tightly. `CODEBERG_TOKEN` is optional. Give the pod about 4 GiB of memory for the converter. See `.env.example` for the other settings.
+The `Dockerfile` builds the app and the converter and runs `node server/index.ts` on port 3000 as a non-root user. It is deployed on Hack Club's Orchard. Set `GITHUB_TOKEN` as a secret: a fine-grained token with public-repository read access only. `GITLAB_TOKEN` (a `read_api` token) is optional, but GitLab.com limits unauthenticated API calls per IP tightly. `CODEBERG_TOKEN` is optional. Give the pod about 5 GiB of memory: the converter and the agent tools' Chromium can both be busy at once. See `.env.example` for the other settings.
 
 The KiCad worker is a second deployment of the same repository built with `--target kicad` (KiCad's official image plus Node), with 1 GiB of memory, an internal service only, and no ingress. Set the same secret `KICAD_TOKEN` on both deployments, and `KICAD_URL` on the app to the worker's in-cluster address.
 

@@ -1,4 +1,15 @@
-import { SHA, cached, encodePath, parseJson, request, type CommitEntry, type RepoFiles, type Snapshot } from './http.ts'
+import {
+  FULL_SHA,
+  REF,
+  SHA,
+  cached,
+  encodePath,
+  parseJson,
+  request,
+  type CommitEntry,
+  type RepoFiles,
+  type Snapshot,
+} from './http.ts'
 import { COMPARE_FILE_LIMIT, compareFile, parseDiff, type ChangedFile } from './diff.ts'
 
 const NAME = /^(?!\.\.?$)[A-Za-z0-9_.-]+$/
@@ -42,8 +53,8 @@ export class ForgejoRepo implements RepoFiles {
     return metadata ? metadata.public : null
   }
 
-  async snapshot(): Promise<Snapshot | null> {
-    const head = await this.#headSha()
+  async snapshot(ref?: string): Promise<Snapshot | null> {
+    const head = ref ? await this.#resolve(ref) : await this.#headSha()
     if (!head) return null
     return this.#cached(['snapshot', head], SNAPSHOT_TTL, async () => {
       const files: Snapshot['files'] = []
@@ -138,6 +149,17 @@ export class ForgejoRepo implements RepoFiles {
         public: data.private === false && data.internal !== true,
         name: data.full_name ? `${this.repo.split('/')[0]}/${data.full_name}` : null,
       }
+    })
+  }
+
+  async #resolve(ref: string) {
+    if (FULL_SHA.test(ref)) return ref.toLowerCase()
+    if (!REF.test(ref)) return null
+    return this.#cached(['ref', ref], SHA.test(ref) ? SNAPSHOT_TTL : HEAD_TTL, async () => {
+      const data = await this.#get<{ sha?: string }[]>(
+        `/commits?sha=${encodeURIComponent(ref)}&limit=1&stat=false&verification=false&files=false`,
+      )
+      return Array.isArray(data) ? (data[0]?.sha ?? null) : null
     })
   }
 

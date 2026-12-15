@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, normalize, sep } from 'node:path'
 import { log } from './http.ts'
@@ -29,6 +29,7 @@ interface Request {
   files: Record<string, string>
   board?: string
   schematic?: string
+  output?: unknown
 }
 
 interface ReportItem {
@@ -77,14 +78,157 @@ createServer((req, res) => {
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://localhost')
   if (url.pathname === '/up') return json(res, version ? 200 : 503, { kicad: version })
-  if (url.pathname !== '/check') return json(res, 404, { error: 'Not found.' })
+  if (url.pathname !== '/check' && url.pathname !== '/render') return json(res, 404, { error: 'Not found.' })
   if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed.' })
   if (TOKEN && !authorised(req)) return json(res, 401, { error: 'Unauthorised.' })
   const body = parse(await readBody(req))
   if (!body) return json(res, 422, { error: 'That is not a design the worker can check.' })
+  if (url.pathname === '/render') {
+    const output = renderRequest(body.output)
+    if (!output) return json(res, 422, { error: 'That is not an output the worker can make.' })
+    const job = chain.then(() => render(body, output))
+    chain = job.catch(() => undefined)
+    return job.then(
+      (result) => json(res, 200, result),
+      (error) => json(res, 422, { error: reason(error) }),
+    )
+  }
   const job = chain.then(() => check(body))
   chain = job.catch(() => undefined)
   json(res, 200, await job)
+}
+
+async function writeProject(dir: string, files: Record<string, string>) {
+  const project = join(dir, 'project')
+  for (const [path, text] of Object.entries(files)) {
+    const target = join(project, path)
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, text)
+  }
+  return project
+}
+
+interface RenderRequest {
+  kind: 'board-svg' | 'board-3d' | 'schematic-svg'
+  layers?: string[]
+  mirror?: boolean
+  side?: string
+  rotate?: string
+  zoom?: number
+  width?: number
+  height?: number
+  pages?: number[]
+}
+
+const KINDS = new Set(['board-svg', 'board-3d', 'schematic-svg'])
+const SIDES = new Set(['top', 'bottom', 'left', 'right', 'front', 'back'])
+const LAYER = /^[A-Za-z0-9_.]{1,40}$/
+const ROTATE = /^-?\d{1,3}(\.\d+)?,-?\d{1,3}(\.\d+)?,-?\d{1,3}(\.\d+)?$/
+
+function renderRequest(value: unknown): RenderRequest | null {
+  if (!value || typeof value !== 'object') return null
+  const r = value as RenderRequest
+  if (!KINDS.has(r.kind)) return null
+  if (
+    r.layers !== undefined &&
+    (!Array.isArray(r.layers) || r.layers.length > 40 || !r.layers.every((l) => typeof l === 'string' && LAYER.test(l)))
+  )
+    return null
+  if (r.side !== undefined && !SIDES.has(r.side)) return null
+  if (r.rotate !== undefined && (typeof r.rotate !== 'string' || !ROTATE.test(r.rotate))) return null
+  if (
+    r.pages !== undefined &&
+    (!Array.isArray(r.pages) || !r.pages.every((p) => Number.isInteger(p) && p > 0 && p < 1000))
+  )
+    return null
+  for (const key of ['zoom', 'width', 'height'] as const)
+    if (r[key] !== undefined && (typeof r[key] !== 'number' || !Number.isFinite(r[key]))) return null
+  return r
+}
+
+// Draws a design for AI reviewers: board layers or schematic sheets as SVG, or a 3D render of the board as PNG.
+async function render({ files, board, schematic }: Request, output: RenderRequest) {
+  const dir = await mkdtemp(join(tmpdir(), 'fart-kicad-'))
+  try {
+    const project = await writeProject(dir, files)
+    const out = join(dir, 'out')
+    await mkdir(out)
+    const outputs: { name: string; type: string; data: string }[] = []
+    if (output.kind === 'board-svg' || output.kind === 'board-3d') {
+      if (!board) throw new Failure('There is no board to draw.')
+      if (output.kind === 'board-svg') {
+        const file = join(out, 'board.svg')
+        const layers = output.layers?.length ? output.layers : ['F.Cu', 'F.Silkscreen', 'Edge.Cuts']
+        await run(
+          [
+            'pcb',
+            'export',
+            'svg',
+            '--mode-single',
+            '--layers',
+            layers.join(','),
+            '--page-size-mode',
+            '2',
+            '--exclude-drawing-sheet',
+            ...(output.mirror ? ['--mirror'] : []),
+            '-o',
+            file,
+            join(project, board),
+          ],
+          dir,
+        )
+        outputs.push({ name: 'board.svg', type: 'image/svg+xml', data: await readFile(file, 'utf8') })
+      } else {
+        const file = join(out, 'board.png')
+        const size = (value: number | undefined, fallback: number) =>
+          String(Math.round(Math.min(2000, Math.max(200, value ?? fallback))))
+        await run(
+          [
+            'pcb',
+            'render',
+            '--side',
+            output.side ?? 'top',
+            '--width',
+            size(output.width, 1400),
+            '--height',
+            size(output.height, 1000),
+            '--quality',
+            'basic',
+            '--background',
+            'opaque',
+            ...(output.rotate ? ['--rotate', output.rotate] : []),
+            ...(output.zoom ? ['--zoom', String(Math.min(10, Math.max(0.1, output.zoom)))] : []),
+            '-o',
+            file,
+            join(project, board),
+          ],
+          dir,
+        )
+        outputs.push({ name: 'board.png', type: 'image/png', data: (await readFile(file)).toString('base64') })
+      }
+    } else {
+      if (!schematic) throw new Failure('There is no schematic to read.')
+      await run(
+        [
+          'sch',
+          'export',
+          'svg',
+          '-e',
+          '-n',
+          ...(output.pages?.length ? ['--pages', output.pages.join(',')] : []),
+          '-o',
+          out,
+          join(project, schematic),
+        ],
+        dir,
+      )
+      for (const name of (await readdir(out)).filter((n) => n.endsWith('.svg')).sort())
+        outputs.push({ name, type: 'image/svg+xml', data: await readFile(join(out, name), 'utf8') })
+    }
+    return { kicad: version, outputs }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 }
 
 async function check({ files, board, schematic }: Request) {
@@ -92,12 +236,7 @@ async function check({ files, board, schematic }: Request) {
   const issues: Issue[] = []
   const failed: { drc?: string; erc?: string } = {}
   try {
-    const project = join(dir, 'project')
-    for (const [path, text] of Object.entries(files)) {
-      const target = join(project, path)
-      await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, text)
-    }
+    const project = await writeProject(dir, files)
     if (board) {
       const output = join(dir, 'drc.json')
       const args = ['pcb', 'drc', '--format', 'json', '--severity-all', '--units', 'mm', '-o', output]

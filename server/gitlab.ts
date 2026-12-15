@@ -1,4 +1,14 @@
-import { SHA, cached, parseJson, request, type CommitEntry, type RepoFiles, type Snapshot } from './http.ts'
+import {
+  FULL_SHA,
+  REF,
+  SHA,
+  cached,
+  parseJson,
+  request,
+  type CommitEntry,
+  type RepoFiles,
+  type Snapshot,
+} from './http.ts'
 import { COMPARE_FILE_LIMIT, compareFile } from './diff.ts'
 
 const HOST = 'gitlab.com'
@@ -44,8 +54,8 @@ export class GitLabRepo implements RepoFiles {
     return metadata ? metadata.public : null
   }
 
-  async snapshot(): Promise<Snapshot | null> {
-    const head = await this.#headSha()
+  async snapshot(ref?: string): Promise<Snapshot | null> {
+    const head = ref ? await this.#resolve(ref) : await this.#headSha()
     if (!head) return null
     return this.#cached(['snapshot', head], SNAPSHOT_TTL, async () => {
       const tree = await this.#tree(head)
@@ -181,6 +191,15 @@ export class GitLabRepo implements RepoFiles {
             path: data.path_with_namespace ?? null,
           }
         : null
+    })
+  }
+
+  async #resolve(ref: string) {
+    if (FULL_SHA.test(ref)) return ref.toLowerCase()
+    if (!REF.test(ref)) return null
+    return this.#cached(['ref', ref], SHA.test(ref) ? SNAPSHOT_TTL : HEAD_TTL, async () => {
+      const data = await apiGet<{ id?: string }>(`${this.#project}/repository/commits/${encodeURIComponent(ref)}`)
+      return data?.id ?? null
     })
   }
 

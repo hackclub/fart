@@ -7,6 +7,8 @@ import { openRepo } from './repos.ts'
 import * as conversion from './conversion.ts'
 import * as checks from './checks.ts'
 import { RateLimit } from './rateLimit.ts'
+import * as agent from './agent/mcp.ts'
+import { available as agentAvailable } from './agent/browser.ts'
 
 const PORT = Number(process.env.PORT ?? 3000)
 const DIST = resolve(import.meta.dirname, '../dist')
@@ -14,11 +16,12 @@ const MINUTE = 60 * 1000
 const FULL_SHA = /^[0-9a-f]{40}$/
 const ACTIONS = new Set(['commits', 'compare', 'convert', 'converted', 'check', 'attachment'])
 // Bearer tokens for apps (Fabricate, Half Life) that convert on behalf of their own reviewers.
-const CONVERT_TOKENS = (process.env.CONVERT_TOKENS ?? '')
-  .split(',')
-  .map((token) => token.trim())
-  .filter(Boolean)
-  .map(digest)
+const CONVERT_TOKENS = tokens(process.env.CONVERT_TOKENS)
+// Bearer tokens for AI agents using the review tools at /mcp; apps with a convert token may use them too.
+const AGENT_TOKENS = [...tokens(process.env.AGENT_TOKENS), ...CONVERT_TOKENS]
+// The agent page runs in headless Chromium on this loopback-only port; requests on it are the server's own.
+const AGENT_PORT = Number(process.env.AGENT_PORT ?? 3101)
+const MCP_BODY_LIMIT = 1024 * 1024
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -50,14 +53,26 @@ const limits = {
   check: new RateLimit(30, 60 * MINUTE),
 }
 
-createServer((req, res) => {
+const listener = (req: IncomingMessage, res: ServerResponse) => {
   handle(req, res).catch((error) => {
     log('request_error', { url: req.url, error: error instanceof Error ? error.message : String(error) })
     if (!res.headersSent) json(res, 500, { error: 'Something went wrong on the server.' })
     else res.destroy()
   })
-}).listen(PORT, () =>
-  log('listening', { port: PORT, converter: conversion.converter() ?? null, kicad: checks.available() }),
+}
+
+if (index && existsSync(join(DIST, 'agent.html'))) {
+  createServer(listener).listen(AGENT_PORT, '127.0.0.1')
+  process.env.AGENT_PAGE_URL ??= `http://127.0.0.1:${AGENT_PORT}/agent.html`
+}
+
+createServer(listener).listen(PORT, () =>
+  log('listening', {
+    port: PORT,
+    converter: conversion.converter() ?? null,
+    kicad: checks.available(),
+    agent: agentAvailable(),
+  }),
 )
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -66,7 +81,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
 
   if (url.pathname === '/up') return text(res, 200, 'ok')
+  if (url.pathname === '/mcp') return mcp(req, res)
   if (url.pathname.startsWith('/api/')) return api(req, res, url)
+  if (url.pathname === '/agent.html' && !internal(req)) return text(res, 404, 'Not found')
   if (req.method !== 'GET' && req.method !== 'HEAD') return text(res, 405, 'Method not allowed')
   return serveStatic(req, res, url)
 }
@@ -81,7 +98,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
 
   const ip = clientIp(req)
   const converting = action === 'convert' || action === 'converted' || action === 'check'
-  const trusted = converting && trustedCaller(req)
+  const trusted = internal(req) || (converting && trustedCaller(req))
   if (converting && !trusted && req.headers.authorization)
     return json(res, 401, { error: 'FART does not recognise the token this app sent.' })
   if (!trusted && !limits.api.allow(ip)) return json(res, 429, { error: 'Too many requests, slow down.' })
@@ -234,11 +251,56 @@ function contentSecurityPolicy(html: string) {
   ].join('; ')
 }
 
-function trustedCaller(req: IncomingMessage) {
+// MCP over Streamable HTTP, answered as plain JSON; there is no server-sent stream, so GET is refused.
+async function mcp(req: IncomingMessage, res: ServerResponse) {
+  if (req.method !== 'POST') {
+    res.writeHead(405, { Allow: 'POST', 'Content-Type': TYPES['.txt'] })
+    return res.end('Method not allowed')
+  }
+  if (!trustedCaller(req, AGENT_TOKENS)) {
+    res.writeHead(401, { 'Content-Type': TYPES['.json'], 'WWW-Authenticate': 'Bearer' })
+    return res.end(
+      JSON.stringify({ error: 'FART’s agent tools need a token. Send it as Authorization: Bearer <token>.' }),
+    )
+  }
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > MCP_BODY_LIMIT) return json(res, 413, { error: 'Request too large.' })
+    chunks.push(chunk)
+  }
+  let message: unknown
+  try {
+    message = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  } catch {
+    return json(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
+  }
+  const reply = await agent.handle(message)
+  if (!reply) {
+    res.writeHead(202)
+    return res.end()
+  }
+  json(res, 200, reply)
+}
+
+function internal(req: IncomingMessage) {
+  return req.socket.localPort === AGENT_PORT && req.socket.remoteAddress === '127.0.0.1'
+}
+
+function trustedCaller(req: IncomingMessage, allowed = CONVERT_TOKENS) {
   const header = req.headers.authorization
-  if (!header?.startsWith('Bearer ') || CONVERT_TOKENS.length === 0) return false
+  if (!header?.startsWith('Bearer ') || allowed.length === 0) return false
   const given = digest(header.slice('Bearer '.length).trim())
-  return CONVERT_TOKENS.some((token) => timingSafeEqual(given, token))
+  return allowed.some((token) => timingSafeEqual(given, token))
+}
+
+function tokens(value: string | undefined) {
+  return (value ?? '')
+    .split(',')
+    .map((token) => token.trim())
+    .filter(Boolean)
+    .map(digest)
 }
 
 function digest(value: string) {

@@ -36,6 +36,10 @@ EXPOSE 3000
 CMD ["node", "server/kicad.ts"]
 
 FROM base
+# Chromium renders models and drawings for AI agents (/mcp) with FART's own viewers, in software (SwiftShader).
+RUN apt-get update -qq && \
+    apt-get install --no-install-recommends -y chromium fonts-dejavu-core && \
+    rm -rf /var/lib/apt/lists /var/cache/apt/archives
 # The server only needs node; the bundled package managers are dead weight with their own CVEs.
 RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
@@ -44,6 +48,7 @@ WORKDIR /app
 COPY --from=occt /usr/local/bin/step2glb /usr/local/bin/step2glb
 COPY --from=build /app/package.json ./
 COPY --from=build /app/server server
+COPY --from=build /app/src/repo.ts src/repo.ts
 COPY --from=build /app/dist dist
 USER node
 EXPOSE 3000
