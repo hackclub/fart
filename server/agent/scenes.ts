@@ -5,9 +5,9 @@ import type { Opened } from './repo.ts'
 // The view tab draws any file with FART's own viewer and rasterises SVGs.
 
 const MODEL_TABS = Number(process.env.AGENT_MODEL_TABS ?? 2)
-const WAIT_MS = Number(process.env.AGENT_WAIT_SECONDS ?? 100) * 1000
+// Callers reach FART through an ingress that drops requests after about a minute, so no call waits longer than this.
+export const WAIT_MS = Number(process.env.AGENT_WAIT_SECONDS ?? 40) * 1000
 const VIEW_SETTLE_MS = 1200
-const VIEW_WAIT_MS = 90_000
 
 interface ModelStatus {
   state: 'idle' | 'loading' | 'ready' | 'failed'
@@ -134,7 +134,7 @@ export async function drawFile(opened: Opened, path: string, width: number, heig
       if (last.busy) quietSince = 0
       else if (!quietSince) quietSince = Date.now()
       if (quietSince && Date.now() - quietSince > VIEW_SETTLE_MS) break
-      if (Date.now() - started > VIEW_WAIT_MS) break
+      if (Date.now() - started > WAIT_MS) break
     }
     const image = await tab.screenshot(width, height)
     return { image, status: last, timedOut: !!last.busy }

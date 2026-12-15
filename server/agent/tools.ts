@@ -5,7 +5,7 @@ import { AgentError, available as browserAvailable, wait, type Tab } from './bro
 import { edaInfo } from './eda.ts'
 import { listFiles, overview } from './files.ts'
 import { fileAt, looksBinary, openAt, readBytes, type Opened } from './repo.ts'
-import { drawFile, rasterize, useModel } from './scenes.ts'
+import { WAIT_MS, drawFile, rasterize, useModel } from './scenes.ts'
 
 // The tools FART offers AI agents that review hardware projects, over MCP (server/agent/mcp.ts).
 
@@ -28,7 +28,6 @@ interface Tool {
 const MB = 1024 * 1024
 const MODEL_EXT =
   /\.(step|stp|iges|igs|brep|brp|fcstd|fcbak|f3d|f3z|x_t|x_b|xmt_txt|xmt_bin|sldprt|sldasm|stl|obj|ply|3mf|gltf|glb|dae|fbx|amf|wrl|vrml|3ds|blend|dwg|usdz|usda|usdc)$/i
-const CHECK_WAIT_MS = 100_000
 
 const REPO = {
   type: 'string',
@@ -321,7 +320,16 @@ const tools: Tool[] = [
         )
         const views = Array.isArray(args.views) && args.views.length ? args.views.slice(0, 6) : [args.view ?? 'iso']
         const content: Content[] = []
-        for (const view of views) {
+        const started = Date.now()
+        for (const [i, view] of views.entries()) {
+          if (i && Date.now() - started > WAIT_MS * 0.6) {
+            const rest = views.slice(i).map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
+            content.push({
+              type: 'text',
+              text: `Stopped here to stay within the time limit. Not rendered yet: ${rest.join(', ')}.`,
+            })
+            break
+          }
           const result = await tab.call<{ png: string; legend: string[]; notes: string[] }>('render', key, {
             ...options,
             view,
@@ -515,7 +523,7 @@ const tools: Tool[] = [
         if ('error' in status && !('state' in status)) throw new AgentError(status.error)
         if (status.state === 'failed') throw new AgentError(status.error ?? 'KiCad could not check this design.')
         if (status.state === 'done') return summarizeChecks(status.report)
-        if (Date.now() - started > CHECK_WAIT_MS)
+        if (Date.now() - started > WAIT_MS)
           return `Still checking (${status.message ?? 'queued'}). Call kicad_checks again shortly.`
         await wait(1500)
       }
