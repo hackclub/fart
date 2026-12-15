@@ -5,7 +5,7 @@ import { AgentError, available as browserAvailable, wait, type Tab } from './bro
 import { edaInfo } from './eda.ts'
 import { listFiles, overview } from './files.ts'
 import { fileAt, looksBinary, openAt, readBytes, type Opened } from './repo.ts'
-import { drawFile, rasterize, readyModel } from './scenes.ts'
+import { drawFile, rasterize, useModel } from './scenes.ts'
 
 // The tools FART offers AI agents that review hardware projects, over MCP (server/agent/mcp.ts).
 
@@ -641,9 +641,7 @@ async function withModel(args: Args, work: (tab: Tab, key: string) => Promise<Co
   needsBrowser()
   const opened = await openAt(args.repo, args.ref)
   const entry = fileAt(opened, args.path)
-  const ready = await readyModel(opened, entry.path)
-  if ('pending' in ready) return ready.pending
-  return ready.tab.exclusive(() => work(ready.tab, ready.key))
+  return useModel(opened, entry.path, (ready) => ready.tab.exclusive(() => work(ready.tab, ready.key)))
 }
 
 function needsBrowser() {

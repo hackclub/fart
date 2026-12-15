@@ -17,6 +17,8 @@ interface ModelStatus {
 }
 
 const models = new Map<string, Promise<Tab>>()
+// Tool calls using each model; a tab in use is never closed, so concurrent reviews can briefly hold more than MODEL_TABS.
+const users = new Map<string, number>()
 let viewTab: Promise<Tab> | null = null
 
 function pageUrl() {
@@ -41,23 +43,46 @@ async function modelTab(opened: Opened, path: string) {
     }
     models.delete(key)
   }
-  while (models.size >= MODEL_TABS) {
-    const [oldest, tab] = models.entries().next().value!
-    models.delete(oldest)
-    void tab.then((t) => t.close()).catch(() => undefined)
-  }
   const created = openTab(pageUrl())
   models.set(key, created)
+  trim()
   created.catch(() => models.delete(key))
   const tab = await created
   await tab.call('openModel', { key, snapshot: opened.snapshot, path })
   return { key, tab }
 }
 
-export type Ready = { key: string; tab: Tab } | { pending: string }
+function trim() {
+  for (const [key, tab] of models) {
+    if (models.size <= MODEL_TABS) return
+    if (users.get(key)) continue
+    models.delete(key)
+    void tab.then((t) => t.close()).catch(() => undefined)
+  }
+}
+
+export async function useModel<T>(
+  opened: Opened,
+  path: string,
+  work: (ready: { key: string; tab: Tab }) => Promise<T>,
+) {
+  const key = modelKey(opened, path)
+  users.set(key, (users.get(key) ?? 0) + 1)
+  try {
+    const ready = await readyModel(opened, path)
+    return 'pending' in ready ? ready.pending : await work(ready)
+  } finally {
+    const left = (users.get(key) ?? 1) - 1
+    if (left) users.set(key, left)
+    else users.delete(key)
+    trim()
+  }
+}
+
+type Ready = { key: string; tab: Tab } | { pending: string }
 
 // Waits for the model to open, up to a limit; past it the model keeps loading and the agent is told to call again.
-export async function readyModel(opened: Opened, path: string): Promise<Ready> {
+async function readyModel(opened: Opened, path: string): Promise<Ready> {
   const { key, tab } = await modelTab(opened, path)
   const started = Date.now()
   for (;;) {
