@@ -14,6 +14,7 @@ import { Color, RenderLayer } from "../../graphics";
  */
 export enum ViewLayerNames {
     overlay = ":Overlay",
+    markers = ":Markers",
     drawing_sheet = ":DrawingSheet",
     grid = ":Grid",
 }
@@ -141,6 +142,7 @@ export class ViewLayerSet implements IDisposable {
     #layer_list: ViewLayer[] = [];
     #layer_map: Map<string, ViewLayer> = new Map();
     #overlay: ViewLayer;
+    #markers: ViewLayer;
 
     /**
      * Create a new LayerSet
@@ -153,6 +155,7 @@ export class ViewLayerSet implements IDisposable {
             false,
             Color.white,
         );
+        this.#markers = new ViewLayer(this, ViewLayerNames.markers);
     }
 
     /**
@@ -160,6 +163,7 @@ export class ViewLayerSet implements IDisposable {
      */
     dispose() {
         this.#overlay.dispose();
+        this.#markers.dispose();
         for (const layer of this.#layer_list) {
             layer.dispose();
         }
@@ -210,6 +214,7 @@ export class ViewLayerSet implements IDisposable {
             }
         }
 
+        yield this.#markers;
         yield this.#overlay;
     }
 
@@ -237,6 +242,13 @@ export class ViewLayerSet implements IDisposable {
      */
     get overlay() {
         return this.#overlay;
+    }
+
+    /**
+     * Gets the layer for check markers (FART), drawn just below the overlay.
+     */
+    get markers() {
+        return this.#markers;
     }
 
     /**

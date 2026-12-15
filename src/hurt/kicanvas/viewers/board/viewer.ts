@@ -6,7 +6,7 @@
 
 import { BBox, Vec2 } from "../../base/math";
 import { is_string } from "../../base/types";
-import { Renderer } from "../../graphics";
+import { Color, Renderer } from "../../graphics";
 import { WebGL2Renderer } from "../../graphics/webgl";
 import type { BoardTheme } from "../../kicad";
 import * as kicad_common from "../../kicad/common";
@@ -150,6 +150,20 @@ export class BoardViewer extends DocumentViewer<
     set page_opacity(value: number) {
         this.layers.by_name(LayerNames.drawing_sheet)!.opacity = value;
         this.draw();
+    }
+
+    protected override get marker_radius() {
+        const board = this.layers.by_name(LayerNames.edge_cuts)?.bbox;
+        const size = board && board.w > 0 ? Math.max(board.w, board.h) : 0;
+        return size > 0 ? Math.max(size * 0.01, 0.25) : super.marker_radius;
+    }
+
+    protected override marker_color(severity: string): Color {
+        return severity === "error"
+            ? this.theme.drc_error
+            : severity === "warning"
+              ? this.theme.drc_warning
+              : this.theme.drc_exclusion;
     }
 
     zoom_to_board() {

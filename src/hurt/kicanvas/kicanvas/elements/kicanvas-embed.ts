@@ -71,6 +71,11 @@ class KiCanvasEmbedElement extends KCUIElement {
 
     #project: Project = new Project();
 
+    /** The loaded project (FART: lets the host switch pages). */
+    public get project() {
+        return this.#project;
+    }
+
     @attribute({ type: String })
     src: string | null;
 

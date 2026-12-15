@@ -5,6 +5,7 @@
 */
 
 import { BBox, Vec2 } from "../../base/math";
+import { Circle, Color, Polyline } from "../../graphics";
 import { Logger } from "../../base/log";
 import {
     DrawingSheet,
@@ -144,6 +145,70 @@ export abstract class DocumentViewer<
 
         super.draw();
     }
+
+    #markers: { x: number; y: number; severity: string }[] = [];
+    #focused: { x: number; y: number; severity: string } | null = null;
+
+    /**
+     * Draws a ring at each check result (FART: DRC/ERC markers).
+     */
+    public show_markers(markers: { x: number; y: number; severity: string }[]) {
+        this.#markers = markers;
+        this.#focused = null;
+        this.paint_markers();
+    }
+
+    /**
+     * Zooms to a check result and rings it (FART). It doesn't select anything,
+     * because the apps' panels expect selections to be footprints or symbols.
+     */
+    public focus_point(x: number, y: number, severity = "error") {
+        const r = this.marker_radius;
+        this.#focused = { x, y, severity };
+        this.viewport.camera.bbox = new BBox(x, y, 0, 0).grow(r * 20);
+        this.paint_markers();
+    }
+
+    protected paint_markers() {
+        const layer = this.layers.markers;
+        layer.clear();
+        const r = this.marker_radius;
+        const ring = (x: number, y: number, radius: number, color: Color) => {
+            const points = [];
+            for (let i = 0; i <= 32; i++) {
+                const a = (i / 32) * Math.PI * 2;
+                points.push(
+                    new Vec2(
+                        x + Math.cos(a) * radius,
+                        y + Math.sin(a) * radius,
+                    ),
+                );
+            }
+            this.renderer.line(new Polyline(points, radius * 0.25, color));
+        };
+        if (this.#markers.length > 0 || this.#focused) {
+            this.renderer.start_layer(layer.name);
+            for (const { x, y, severity } of this.#markers) {
+                const color = this.marker_color(severity);
+                this.renderer.circle(
+                    new Circle(new Vec2(x, y), r * 0.35, color),
+                );
+                ring(x, y, r, color);
+            }
+            if (this.#focused) {
+                const { x, y, severity } = this.#focused;
+                ring(x, y, r * 2.2, this.marker_color(severity));
+            }
+            layer.graphics = this.renderer.end_layer();
+        }
+        this.draw();
+    }
+
+    protected get marker_radius() {
+        return Math.max(this.drawing_sheet.page_bbox.w * 0.003, 0.5);
+    }
+
+    protected abstract marker_color(severity: string): Color;
 
     public override select(item: BBox | null): void {
         // If value wasn't explicitly null and no item was found, give up.

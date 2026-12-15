@@ -1,4 +1,4 @@
-import type { CommitData, CompareData, ConvertOptions, FileSource, ShipMark, SnapshotData } from '../types'
+import type { CommitData, CompareData, ConvertOptions, FileSource, KiCadReport, ShipMark, SnapshotData } from '../types'
 import { repoSource } from './source'
 
 const SNAPSHOT_TTL_MS = 60 * 1000
@@ -9,6 +9,7 @@ export interface RepoEndpoints {
   compare: string
   convert: string
   converted: string
+  check: string
   attachment: string
 }
 
@@ -24,6 +25,7 @@ function endpointsAt(files: string, base: string): RepoEndpoints {
     compare: `${base}/compare`,
     convert: `${base}/convert`,
     converted: `${base}/converted`,
+    check: `${base}/check`,
     attachment: `${base}/attachment`,
   }
 }
@@ -42,6 +44,7 @@ export function loadRepo(endpoints: RepoEndpoints): Promise<LoadedRepo> {
     const source: FileSource = {
       ...repoSource(snapshot),
       convert: (path, options) => convertOnServer(endpoints, snapshot.sha, path, options),
+      check: (path, options) => checkOnServer(endpoints, snapshot.sha, path, options),
       attachmentUrl: (path, id) => `${endpoints.attachment}?${new URLSearchParams({ path, id })}`,
     }
     return { snapshot, source }
@@ -64,6 +67,7 @@ interface Conversion {
   state: 'queued' | 'working' | 'done' | 'failed'
   message?: string
   error?: string
+  report?: KiCadReport
 }
 
 const CONVERT_POLL_MS = 2000
@@ -85,12 +89,7 @@ async function convertOnServer(endpoints: RepoEndpoints, sha: string, path: stri
     if (status.state === 'done') break
     options.onStatus?.(status.message ?? 'Converting on the server')
     if (Date.now() - started > CONVERT_LIMIT_MS) throw new Error('The server is taking too long to convert this model.')
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(resolve, CONVERT_POLL_MS)
-      options.signal?.addEventListener('abort', () => (clearTimeout(timer), reject(options.signal?.reason)), {
-        once: true,
-      })
-    })
+    await wait(CONVERT_POLL_MS, options.signal)
   }
   options.onStatus?.('Downloading the converted model')
   const response = await fetch(`${endpoints.converted}?${query}`, {
@@ -99,6 +98,35 @@ async function convertOnServer(endpoints: RepoEndpoints, sha: string, path: stri
   })
   if (!response.ok) throw new Error(`The server answered ${response.status}.`)
   return response.arrayBuffer()
+}
+
+const CHECK_LIMIT_MS = 10 * 60 * 1000
+
+async function checkOnServer(endpoints: RepoEndpoints, sha: string, path: string, options: ConvertOptions = {}) {
+  const query = new URLSearchParams({ sha, path })
+  const started = Date.now()
+  for (;;) {
+    const response = await fetch(`${endpoints.check}?${query}`, {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+      signal: options.signal,
+    })
+    const status = (await response.json().catch(() => null)) as Conversion | null
+    if (!response.ok || !status) throw new Error(status?.error ?? `The server answered ${response.status}.`)
+    if (status.state === 'failed') throw new Error(status.error ?? 'The server could not check this design.')
+    if (status.state === 'done' && status.report) return status.report
+    options.onStatus?.(status.message ?? 'Checking on the server')
+    if (Date.now() - started > CHECK_LIMIT_MS) throw new Error('The server is taking too long to check this design.')
+    await wait(CONVERT_POLL_MS, options.signal)
+  }
+}
+
+function wait(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener('abort', () => (clearTimeout(timer), reject(signal.reason)), { once: true })
+  })
 }
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {

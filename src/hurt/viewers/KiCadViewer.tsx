@@ -6,6 +6,7 @@ import { resolvePath } from '../core/source'
 import { decodeText } from '../core/text'
 import { Failure, Gate, TextToggle, Toolbar } from '../ui/parts'
 import TextViewer from './TextViewer'
+import KiCadChecks, { type KiCanvasEmbed } from './KiCadChecks'
 
 const SHEET_FILE = /\(property\s+"Sheet\s?file"\s+"([^"]+)"/g
 const FIRST_SUPPORTED_VERSION = 20211014
@@ -292,6 +293,8 @@ export default function KiCadViewer(props: ViewerProps) {
   const [board, setBoard] = useState<Board | null>(null)
   const [silkscreen, setSilkscreen] = useState(true)
   const [fills, setFills] = useState(true)
+  const [embed, setEmbed] = useState<KiCanvasEmbed | null>(null)
+  const [checks, setChecks] = useState<'closed' | 'open' | 'hidden'>('closed')
   const state = useLoad(
     async ({ signal, progress }) => {
       progress(null, 'Reading KiCad files')
@@ -331,11 +334,13 @@ export default function KiCadViewer(props: ViewerProps) {
       embed.appendChild(child)
     }
     mount.current.appendChild(embed)
+    setEmbed(embed)
     return () => {
       window.removeEventListener('error', onError)
       window.removeEventListener('unhandledrejection', onRejection)
       embed.remove()
       setBoard(null)
+      setEmbed(null)
     }
   }, [state])
 
@@ -403,11 +408,27 @@ export default function KiCadViewer(props: ViewerProps) {
             </TextToggle>
           </>
         )}
+        {source.check && state.status === 'ready' && (
+          <TextToggle active={checks === 'open'} onClick={() => setChecks(checks === 'open' ? 'hidden' : 'open')}>
+            Checks
+          </TextToggle>
+        )}
       </Toolbar>
       <Gate state={state}>
         {() => (broken === state ? <Failure message="The KiCad viewer could not draw this file." /> : null)}
       </Gate>
-      <div ref={mount} className="hurt-kicad__mount" />
+      <div className="hurt-kicad__body">
+        <div ref={mount} className="hurt-kicad__mount" />
+        {checks !== 'closed' && (
+          <KiCadChecks
+            source={source}
+            file={file}
+            sources={state.status === 'ready' ? state.value.sources : []}
+            embed={embed}
+            hidden={checks === 'hidden'}
+          />
+        )}
+      </div>
     </div>
   )
 }

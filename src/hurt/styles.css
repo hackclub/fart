@@ -493,7 +493,31 @@ button.hurt-cadsource__ref:hover { background: var(--panel-wash); }
 
 .hurt-kicad { position: relative; }
 .hurt-kicad > .hurt-state { position: absolute; inset: 2.6rem 0 0; z-index: 1; }
-.hurt-kicad__mount { flex: 1 1 0; min-height: 0; display: flex; }
+.hurt-kicad__body { flex: 1 1 0; min-height: 0; display: flex; }
+.hurt-kicad__mount { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; }
+.hurt-checks { flex: none; width: 20rem; min-height: 0; overflow: auto; display: flex; flex-direction: column; border-left: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); }
+.hurt-checks[hidden] { display: none; }
+.hurt-checks__body { display: grid; align-content: start; gap: 0.9rem; padding: 0.75rem; }
+.hurt-checks__note { margin: 0; font-size: 0.75rem; font-weight: 400; color: var(--color-grey-3); }
+.hurt-checks__section { display: grid; gap: 0.35rem; }
+.hurt-checks__heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 0.75rem; margin: 0; font-size: 0.8125rem; color: var(--color-paper); }
+.hurt-checks__heading span { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--color-grey-3); }
+.hurt-checks__heading .is-error { color: var(--color-red-soft); }
+.hurt-checks__heading .is-warning { color: var(--color-warn); }
+.hurt-checks__heading .is-ok { color: var(--color-ok); }
+.hurt-checks__failed { margin: 0; font-weight: 400; color: var(--color-red-soft); overflow-wrap: anywhere; }
+.hurt-checks__group { border-left: var(--border-ui) solid var(--hurt-line); }
+.hurt-checks__group.is-error { border-left-color: var(--color-red-soft); }
+.hurt-checks__group.is-warning { border-left-color: var(--color-warn); }
+.hurt-checks__group summary { display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.25rem 0.4rem; color: var(--color-grey-1); cursor: pointer; }
+.hurt-checks__group summary:hover { background: var(--panel-wash); }
+.hurt-checks__count { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--color-grey-3); }
+.hurt-checks__list { display: grid; gap: 0.1rem; margin: 0 0 0.35rem; padding: 0; list-style: none; }
+.hurt-checks__issue { display: grid; gap: 0.1rem; width: 100%; padding: 0.25rem 0.4rem 0.25rem 0.8rem; background: none; border: 0; font: inherit; font-weight: 400; text-align: left; color: var(--color-grey-2); overflow-wrap: anywhere; }
+.hurt-checks__issue small { font-size: 0.75rem; color: var(--color-grey-3); }
+button.hurt-checks__issue { color: var(--color-paper); cursor: pointer; }
+button.hurt-checks__issue:hover { background: var(--panel-wash); }
+@media (max-width: 720px) { .hurt-checks { width: 14rem; } }
 .hurt-kicad__mount kicanvas-embed { flex: 1 1 auto; width: 100%; height: 100%; background: var(--hurt-well); }
 
 .hurt-board-bg { background: var(--color-ink); }

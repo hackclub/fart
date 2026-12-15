@@ -5,13 +5,14 @@ import { extname, join, normalize, resolve, sep } from 'node:path'
 import { log, type RepoFiles } from './http.ts'
 import { openRepo } from './repos.ts'
 import * as conversion from './conversion.ts'
+import * as checks from './checks.ts'
 import { RateLimit } from './rateLimit.ts'
 
 const PORT = Number(process.env.PORT ?? 3000)
 const DIST = resolve(import.meta.dirname, '../dist')
 const MINUTE = 60 * 1000
 const FULL_SHA = /^[0-9a-f]{40}$/
-const ACTIONS = new Set(['commits', 'compare', 'convert', 'converted', 'attachment'])
+const ACTIONS = new Set(['commits', 'compare', 'convert', 'converted', 'check', 'attachment'])
 // Bearer tokens for apps (Fabricate, Half Life) that convert on behalf of their own reviewers.
 const CONVERT_TOKENS = (process.env.CONVERT_TOKENS ?? '')
   .split(',')
@@ -46,6 +47,7 @@ const csp = index ? contentSecurityPolicy(index) : ''
 const limits = {
   api: new RateLimit(240, MINUTE),
   convert: new RateLimit(20, 60 * MINUTE),
+  check: new RateLimit(30, 60 * MINUTE),
 }
 
 createServer((req, res) => {
@@ -54,7 +56,9 @@ createServer((req, res) => {
     if (!res.headersSent) json(res, 500, { error: 'Something went wrong on the server.' })
     else res.destroy()
   })
-}).listen(PORT, () => log('listening', { port: PORT, converter: conversion.converter() ?? null }))
+}).listen(PORT, () =>
+  log('listening', { port: PORT, converter: conversion.converter() ?? null, kicad: checks.available() }),
+)
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://localhost')
@@ -71,12 +75,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const route = apiRoute(url.pathname)
   if (!route) return json(res, 404, { error: 'Not found.' })
   const { segments, action } = route
-  const method = action === 'convert' ? 'POST' : 'GET'
+  const method = action === 'convert' || action === 'check' ? 'POST' : 'GET'
   if (req.method !== method && !(method === 'GET' && req.method === 'HEAD'))
     return json(res, 405, { error: 'Method not allowed.' })
 
   const ip = clientIp(req)
-  const converting = action === 'convert' || action === 'converted'
+  const converting = action === 'convert' || action === 'converted' || action === 'check'
   const trusted = converting && trustedCaller(req)
   if (converting && !trusted && req.headers.authorization)
     return json(res, 401, { error: 'FART does not recognise the token this app sent.' })
@@ -110,7 +114,35 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     case 'convert':
     case 'converted':
       return convertAction(res, files, url, action, ip, trusted)
+    case 'check':
+      return checkAction(res, files, url, ip, trusted)
   }
+}
+
+async function checkAction(res: ServerResponse, files: RepoFiles, url: URL, ip: string, trusted: boolean) {
+  const path = url.searchParams.get('path') ?? ''
+  const sha = url.searchParams.get('sha') ?? ''
+  if (!checks.available()) return json(res, 503, { error: "Checking KiCad designs on the server isn't set up here." })
+  if (!checks.checkable(path)) return json(res, 422, { error: "That file isn't a KiCad design." })
+  let sizes: Map<string, number> | null = null
+  if (trusted) {
+    if (!FULL_SHA.test(sha) || path.split('/').some((part) => part === '' || part === '.' || part === '..'))
+      return json(res, 422, { error: "That file isn't a KiCad design." })
+  } else {
+    const snapshot = await files.snapshot()
+    if (!snapshot?.files.some((f) => f.path === path))
+      return json(res, 422, { error: "That file isn't a KiCad design." })
+    if (snapshot.sha !== sha)
+      return json(res, 409, {
+        error: 'The repository changed since this page loaded. Reload it to check the latest version.',
+      })
+    if (!snapshot.truncated) sizes = new Map(snapshot.files.map((f) => [f.path, f.size]))
+  }
+  const current = checks.status(files.repo, sha, path)
+  if (!current && !trusted && !limits.check.allow(ip))
+    return json(res, 429, { error: 'You have checked a lot of designs recently. Try again later.' })
+  const result = checks.start(files, sha, path, sizes, trusted)
+  return json(res, 'state' in result ? 200 : 503, result)
 }
 
 // Trusted callers have already checked the file and commit against their own snapshot, which

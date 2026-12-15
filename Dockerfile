@@ -24,6 +24,17 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
+# The KiCad worker (deployed separately with `--target kicad`) runs kicad-cli for the design and electrical
+# rules checks. KiCad's image has no libraries; the worker never needs them.
+FROM docker.io/kicad/kicad:10.0.9 AS kicad
+COPY --from=base /usr/local/bin/node /usr/local/bin/node
+ENV NODE_ENV=production PORT=3000
+WORKDIR /app
+COPY server/kicad.ts server/http.ts server/cache.ts server/
+USER kicad
+EXPOSE 3000
+CMD ["node", "server/kicad.ts"]
+
 FROM base
 # The server only needs node; the bundled package managers are dead weight with their own CVEs.
 RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* \

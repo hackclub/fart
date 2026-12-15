@@ -7,7 +7,7 @@
 import { first } from "../../base/iterator";
 import { BBox } from "../../base/math";
 import { is_string } from "../../base/types";
-import { Renderer } from "../../graphics";
+import { Color, Renderer } from "../../graphics";
 import { Canvas2DRenderer } from "../../graphics/canvas2d";
 import type { SchematicTheme } from "../../kicad";
 import {
@@ -57,6 +57,12 @@ export class SchematicViewer extends DocumentViewer<
 
     protected override create_layer_set() {
         return new LayerSet(this.theme);
+    }
+
+    protected override marker_color(severity: string): Color {
+        return severity === "error"
+            ? this.theme.erc_error
+            : this.theme.erc_warning;
     }
 
     public override select(
