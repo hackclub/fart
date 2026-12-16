@@ -37,6 +37,7 @@ const queue: {
   priority: boolean
 }[] = []
 let running = false
+let stopping = false
 let stored = 0
 
 export function available() {
@@ -83,13 +84,21 @@ export function publicStatus(result: Status): Status {
 }
 
 async function drain() {
-  if (running) return
+  if (running || stopping) return
   running = true
   try {
-    for (let job = queue.shift(); job; job = queue.shift()) await run(job)
+    for (let job = queue.shift(); job && !stopping; job = queue.shift()) await run(job)
   } finally {
     running = false
   }
+}
+
+// Lets the running check finish and forgets queued ones, so callers polling this server keep waiting and the
+// next server checks them.
+export async function stop() {
+  stopping = true
+  for (const job of queue.splice(0)) states.delete(job.key)
+  while (running) await new Promise((resolve) => setTimeout(resolve, 100))
 }
 
 async function run({ key, files, sha, stem, sizes }: (typeof queue)[number]) {

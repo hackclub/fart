@@ -296,26 +296,30 @@ async function launch(): Promise<Running> {
 
 export function stopIfIdle() {
   if (!running || busy > 0 || Date.now() - lastUsed < IDLE_MS) return
-  const current = running
-  running = null
-  tabs.clear()
-  void current.then(({ child, connection }) => {
-    connection.close()
-    child.kill('SIGTERM')
-    setTimeout(() => child.exitCode === null && child.kill('SIGKILL'), 5000).unref()
-  })
+  void stop()
 }
 
 setInterval(stopIfIdle, 30_000).unref()
 
-// Chromium would outlive the server if it were stopped by a signal, so take it down first.
+// Closes Chromium, waiting a few seconds for it to exit before killing it.
+export async function stop() {
+  const current = running
+  running = null
+  tabs.clear()
+  const browser = await current?.catch(() => null)
+  if (!browser) return
+  const { child, connection } = browser
+  connection.close()
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const exited = new Promise((resolve) => child.once('exit', resolve))
+  child.kill('SIGTERM')
+  await Promise.race([exited, wait(5000)])
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+}
+
+// Chromium would outlive the server if the server died without stopping it.
 let child: ChildProcess | null = null
 process.on('exit', () => child?.kill('SIGKILL'))
-for (const signal of ['SIGTERM', 'SIGINT'] as const)
-  process.once(signal, () => {
-    child?.kill('SIGKILL')
-    process.exit(signal === 'SIGTERM' ? 143 : 130)
-  })
 
 export function wait(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))

@@ -1,14 +1,15 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize, resolve, sep } from 'node:path'
-import { log, type RepoFiles } from './http.ts'
+import { closeServer, log, shutdownDeadline, type RepoFiles } from './http.ts'
 import { openRepo } from './repos.ts'
 import * as conversion from './conversion.ts'
 import * as checks from './checks.ts'
+import * as memory from './memory.ts'
 import { RateLimit } from './rateLimit.ts'
 import * as agent from './agent/mcp.ts'
-import { available as agentAvailable } from './agent/browser.ts'
+import { available as agentAvailable, stop as stopBrowser } from './agent/browser.ts'
 import { datasheetFile } from './agent/datasheets.ts'
 
 const PORT = Number(process.env.PORT ?? 3000)
@@ -62,24 +63,48 @@ const listener = (req: IncomingMessage, res: ServerResponse) => {
   })
 }
 
+let agentServer: Server | null = null
 if (index && existsSync(join(DIST, 'agent.html'))) {
-  createServer(listener).listen(AGENT_PORT, '127.0.0.1')
+  agentServer = createServer(listener).listen(AGENT_PORT, '127.0.0.1')
   process.env.AGENT_PAGE_URL ??= `http://127.0.0.1:${AGENT_PORT}/agent.html`
 }
 
-createServer(listener).listen(PORT, () =>
+const server = createServer(listener).listen(PORT, () =>
   log('listening', {
     port: PORT,
     converter: conversion.converter() ?? null,
     kicad: checks.available(),
     agent: agentAvailable(),
+    memory: memory.status(),
   }),
 )
+
+let stopping = false
+for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => void shutdown(signal))
+
+// Finishes the requests in flight and the running KiCad check, abandons conversions (callers poll the next
+// server, which starts them again), then closes Chromium and exits cleanly.
+async function shutdown(signal: string) {
+  stopping = true
+  log('shutting_down', { signal })
+  const deadline = shutdownDeadline()
+  await Promise.all([
+    closeServer(server, deadline),
+    Promise.race([conversion.stop(), deadline]),
+    Promise.race([checks.stop(), deadline]),
+  ])
+  // The agent page fetches through the loopback port, so it stays open until the agent tool calls are done.
+  if (agentServer) await closeServer(agentServer, deadline)
+  await stopBrowser()
+  log('stopped', { signal })
+  process.exit(0)
+}
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://localhost')
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+  if (stopping) res.setHeader('Connection', 'close')
 
   if (url.pathname === '/up') return text(res, 200, 'ok')
   if (url.pathname === '/mcp') return mcp(req, res)

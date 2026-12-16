@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, normalize, sep } from 'node:path'
-import { log } from './http.ts'
+import { closeServer, log, shutdownDeadline } from './http.ts'
 
 // The KiCad worker: its own deployment (Dockerfile target `kicad`), reached only by the FART server, which
 // downloads a design's files and posts them here to run KiCad's own design and electrical rules checks.
@@ -63,8 +63,9 @@ class Failure extends Error {}
 
 let version: string | null = null
 let chain: Promise<unknown> = Promise.resolve()
+let stopping = false
 
-createServer((req, res) => {
+const server = createServer((req, res) => {
   handle(req, res).catch((error) => {
     log('kicad_request_error', { error: error instanceof Error ? error.message : String(error) })
     if (!res.headersSent) json(res, 500, { error: 'The KiCad worker failed.' })
@@ -75,8 +76,18 @@ createServer((req, res) => {
   log('listening', { port: PORT, kicad: version })
 })
 
+// Lets the checks in flight finish, so the FART server doesn't see a deploy as a failed check.
+for (const signal of ['SIGTERM', 'SIGINT'] as const)
+  process.once(signal, async () => {
+    stopping = true
+    log('shutting_down', { signal })
+    await closeServer(server, shutdownDeadline())
+    process.exit(0)
+  })
+
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://localhost')
+  if (stopping) res.setHeader('Connection', 'close')
   if (url.pathname === '/up') return json(res, version ? 200 : 503, { kicad: version })
   if (url.pathname !== '/check' && url.pathname !== '/render') return json(res, 404, { error: 'Not found.' })
   if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed.' })

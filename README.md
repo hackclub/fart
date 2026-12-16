@@ -58,7 +58,7 @@ To try it locally, `npm run build`, start the server with `CHROMIUM_PATH` and a 
 
 ## Deploying
 
-The `Dockerfile` builds the app and the converter and runs `node server/index.ts` on port 3000 as a non-root user. It is deployed on Hack Club's Orchard. Set `GITHUB_TOKEN` as a secret: a fine-grained token with public-repository read access only. `GITLAB_TOKEN` (a `read_api` token) is optional, but GitLab.com limits unauthenticated API calls per IP tightly. `CODEBERG_TOKEN` is optional. Give the pod about 5 GiB of memory: the converter and the agent tools' Chromium can both be busy at once. See `.env.example` for the other settings.
+The `Dockerfile` builds the app and the converter and runs `node server/index.ts` on port 3000 as a non-root user. It is deployed on Hack Club's Orchard. Set `GITHUB_TOKEN` as a secret: a fine-grained token with public-repository read access only. `GITLAB_TOKEN` (a `read_api` token) is optional, but GitLab.com limits unauthenticated API calls per IP tightly. `CODEBERG_TOKEN` is optional. Give the pod about 5 GiB of memory: the converter and the agent tools' Chromium can both be busy at once. They share one budget against the pod's cgroup limit (`server/memory.ts`): a conversion or a model that is about to open reserves what it may need and waits until it fits, and idle model tabs close to make room. See `.env.example` for the other settings.
 
 The KiCad worker is a second deployment of the same repository built with `--target kicad` (KiCad's official image plus Node), with 1 GiB of memory, an internal service only, and no ingress. Set the same secret `KICAD_TOKEN` on both deployments, and `KICAD_URL` on the app to the worker's in-cluster address.
 

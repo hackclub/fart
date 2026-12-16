@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, accessSync, constants } from 'node:fs'
 import { mkdir, mkdtemp, readdir, rename, rm, stat, open } from 'node:fs/promises'
@@ -9,6 +9,7 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { pipeline } from 'node:stream/promises'
 import { createInterface } from 'node:readline'
 import { log, type RepoFiles } from './http.ts'
+import * as memory from './memory.ts'
 
 const EXTENSIONS = new Set(['step', 'stp', 'iges', 'igs', 'brep', 'brp'])
 const MB = 1024 * 1024
@@ -45,6 +46,9 @@ class Failure extends Error {}
 const states = new Map<string, Status>()
 const queue: { key: string; files: RepoFiles; sha: string; path: string; priority: boolean }[] = []
 let running = false
+let stopping = false
+let converting: ChildProcess | null = null
+const shutdown = new AbortController()
 
 export function converter() {
   const configured = process.env.STEP2GLB_PATH
@@ -100,13 +104,29 @@ export function converted(repo: string, sha: string, path: string) {
 }
 
 async function drain() {
-  if (running) return
+  if (running || stopping) return
   running = true
   try {
-    for (let job = queue.shift(); job; job = queue.shift()) await run(job.key, job.files, job.sha, job.path)
+    for (let job = queue.shift(); job && !stopping; job = queue.shift())
+      await run(job.key, job.files, job.sha, job.path)
   } finally {
     running = false
   }
+}
+
+// Abandons queued and running conversions without marking them failed, so callers polling this server until it
+// exits keep waiting and the next server converts them again.
+export async function stop() {
+  stopping = true
+  for (const job of queue.splice(0)) states.delete(job.key)
+  shutdown.abort()
+  if (converting?.pid)
+    try {
+      process.kill(-converting.pid, 'SIGKILL')
+    } catch {
+      // Already gone.
+    }
+  while (running) await new Promise((resolve) => setTimeout(resolve, 100))
 }
 
 async function run(key: string, files: RepoFiles, sha: string, path: string) {
@@ -118,12 +138,27 @@ async function run(key: string, files: RepoFiles, sha: string, path: string) {
     const output = join(dir, 'model.glb')
     progress('Downloading the file on the server')
     await download(files, sha, path, input)
-    await convert(input, output, dir, progress)
+    // step2glb may grow to its address-space cap, so it waits until the server can spare that much.
+    const reservation = memory.reserve(MEMORY_LIMIT, () => memory.rss(converting?.pid))
+    try {
+      if (!reservation.admitted) {
+        progress('Waiting for memory on the server')
+        log('model_conversion_waiting_for_memory', { repo, path, ...memory.status() })
+      }
+      while (!memory.admit(reservation)) {
+        if (stopping) throw new Failure('The server is restarting.')
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+      await convert(input, output, dir, progress)
+    } finally {
+      reservation.release()
+    }
     progress('Storing the converted model')
     const stored = await store(output)
     states.set(key, { state: 'done', ...stored, expires: Date.now() + DONE_TTL })
     log('model_conversion_done', { repo, path, size: stored.size })
   } catch (error) {
+    if (stopping) return void states.delete(key)
     const message = error instanceof Failure ? error.message : 'The server could not convert this model.'
     if (!(error instanceof Failure))
       log('model_conversion_error', { repo, path, error: error instanceof Error ? error.message : String(error) })
@@ -149,7 +184,7 @@ async function download(files: RepoFiles, sha: string, path: string, target: str
 async function fetchTo(url: string, target: string, site: string) {
   let response: Response
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(10 * 60 * 1000) })
+    response = await fetch(url, { signal: AbortSignal.any([AbortSignal.timeout(10 * 60 * 1000), shutdown.signal]) })
   } catch (error) {
     throw new Failure(`Downloading the file from ${site} failed: ${error instanceof Error ? error.message : error}`)
   }
@@ -167,7 +202,9 @@ async function fetchTo(url: string, target: string, site: string) {
     },
   })
   try {
-    await pipeline(Readable.fromWeb(response.body as WebReadableStream), cap, createWriteStream(target))
+    await pipeline(Readable.fromWeb(response.body as WebReadableStream), cap, createWriteStream(target), {
+      signal: shutdown.signal,
+    })
   } catch (error) {
     if (error instanceof Failure) throw error
     throw new Failure(`Downloading the file from ${site} failed: ${error instanceof Error ? error.message : error}`)
@@ -198,6 +235,7 @@ function convert(input: string, output: string, dir: string, progress: (message:
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
+    converting = child
     let errors = ''
     child.stderr.on('data', (chunk: Buffer) => (errors = (errors + chunk.toString('utf8')).slice(-8192)))
     createInterface({ input: child.stdout }).on('line', (line) => {
@@ -219,6 +257,7 @@ function convert(input: string, output: string, dir: string, progress: (message:
     })
     child.on('close', async (code, signal) => {
       clearTimeout(timer)
+      if (converting === child) converting = null
       if (timedOut) return reject(new Failure(`Converting took longer than ${TIMEOUT_MS / 60000} minutes.`))
       const size = await stat(output).then(
         (s) => s.size,

@@ -1,13 +1,28 @@
+import type { Server } from 'node:http'
 import { Cache } from './cache.ts'
 
 const MAX_BODY_BYTES = 1024 * 1024
 const TIMEOUT_MS = 15_000
+// Orchard kills a pod 30 s after SIGTERM; requests in flight get most of that and cleanup the rest.
+const SHUTDOWN_MS = Number(process.env.SHUTDOWN_SECONDS ?? 24) * 1000
 
 export const USER_AGENT = 'fart.hackclub.com'
 export const SHA = /^[0-9a-f]{7,40}$/i
 export const FULL_SHA = /^[0-9a-f]{40}$/i
 export const REF = /^(?!.*\.\.)(?!\/)[A-Za-z0-9._\/-]{1,200}$/
 export const cache = new Cache(Number(process.env.CACHE_MB ?? 256) * 1024 * 1024)
+
+export function shutdownDeadline() {
+  return new Promise<void>((resolve) => setTimeout(resolve, SHUTDOWN_MS).unref())
+}
+
+// Stops accepting connections and waits for requests in flight, dropping whatever is left at the deadline.
+export async function closeServer(server: Server, deadline: Promise<void>) {
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()))
+  server.closeIdleConnections()
+  await Promise.race([closed, deadline])
+  server.closeAllConnections()
+}
 
 export interface Snapshot {
   repo: string
