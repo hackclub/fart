@@ -121,6 +121,7 @@ export class Tab {
   readonly targetId: string
   readonly #connection: Connection
   crashed = false
+  #closed = false
   #queue: Promise<unknown> = Promise.resolve()
 
   constructor(connection: Connection, targetId: string, sessionId: string) {
@@ -130,14 +131,43 @@ export class Tab {
   }
 
   get alive() {
-    return !this.crashed && !this.#connection.closed
+    return !this.crashed && !this.#closed && !this.#connection.closed
   }
 
-  // Calls are queued per tab so two tool calls never move the same scene at once.
-  exclusive<T>(work: () => Promise<T>): Promise<T> {
-    const next = this.#queue.then(work, work)
+  // Calls are queued per tab so two tool calls never move the same scene at once. With a deadline, a call that
+  // hasn't started by then leaves the line and gets null.
+  exclusive<T>(work: () => Promise<T>): Promise<T>
+  exclusive<T>(work: () => Promise<T>, deadline: number): Promise<T | null>
+  exclusive<T>(work: () => Promise<T>, deadline?: number): Promise<T | null> {
+    let state: 'waiting' | 'running' | 'left' = 'waiting'
+    const run = () => {
+      if (state === 'left') return null
+      state = 'running'
+      return work()
+    }
+    const next = this.#queue.then(run, run)
     this.#queue = next.catch(() => undefined)
-    return next
+    if (deadline === undefined) return next
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => {
+          if (state !== 'waiting') return
+          state = 'left'
+          resolve(null)
+        },
+        Math.max(0, deadline - Date.now()),
+      )
+      next.then(
+        (value) => {
+          clearTimeout(timer)
+          if (state !== 'left') resolve(value)
+        },
+        (error) => {
+          clearTimeout(timer)
+          if (state !== 'left') reject(error)
+        },
+      )
+    })
   }
 
   send<T = Record<string, unknown>>(method: string, params: object = {}, timeout?: number) {
@@ -145,14 +175,19 @@ export class Tab {
     return this.#connection.send<T>(method, params, this.sessionId, timeout)
   }
 
-  async call<T>(name: string, ...args: unknown[]): Promise<T> {
+  call<T>(name: string, ...args: unknown[]): Promise<T> {
+    return this.callWithin<T>(COMMAND_MS, name, ...args)
+  }
+
+  // A page call that gives up after `timeout` ms with "The renderer took too long".
+  async callWithin<T>(timeout: number, name: string, ...args: unknown[]): Promise<T> {
     busy++
     try {
       const expression = `window.fartAgent.${name}(${args.map((arg) => JSON.stringify(arg) ?? 'undefined').join(',')})`
       const result = await this.send<{
         result: { value?: unknown }
         exceptionDetails?: { exception?: { description?: string }; text?: string }
-      }>('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
+      }>('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, timeout)
       if (result.exceptionDetails) {
         const description = result.exceptionDetails.exception?.description ?? result.exceptionDetails.text ?? 'failed'
         throw new AgentError(description.split('\n')[0].replace(/^(Error|AgentError): /, ''))
@@ -164,21 +199,30 @@ export class Tab {
     }
   }
 
-  async screenshot(width: number, height: number, format: 'png' | 'jpeg' = 'png') {
-    const result = await this.send<{ data: string }>('Page.captureScreenshot', {
-      format,
-      quality: format === 'jpeg' ? 85 : undefined,
-      clip: { x: 0, y: 0, width, height, scale: 1 },
-      captureBeyondViewport: true,
-    })
+  async screenshot(width: number, height: number, format: 'png' | 'jpeg' = 'png', timeout?: number) {
+    const result = await this.send<{ data: string }>(
+      'Page.captureScreenshot',
+      {
+        format,
+        quality: format === 'jpeg' ? 85 : undefined,
+        clip: { x: 0, y: 0, width, height, scale: 1 },
+        captureBeyondViewport: true,
+      },
+      timeout,
+    )
     return result.data
   }
 
-  async setSize(width: number, height: number) {
-    await this.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+  async setSize(width: number, height: number, timeout?: number) {
+    await this.send(
+      'Emulation.setDeviceMetricsOverride',
+      { width, height, deviceScaleFactor: 1, mobile: false },
+      timeout,
+    )
   }
 
   async close() {
+    this.#closed = true
     tabs.delete(this)
     if (this.#connection.closed) return
     await this.#connection.send('Target.closeTarget', { targetId: this.targetId }).catch(() => undefined)

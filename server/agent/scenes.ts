@@ -10,6 +10,13 @@ const MODEL_TABS = Number(process.env.AGENT_MODEL_TABS ?? 2)
 // Callers reach FART through an ingress that drops requests after 50 s (HAProxy's default), so no call waits longer than this.
 export const WAIT_MS = Number(process.env.AGENT_WAIT_SECONDS ?? 25) * 1000
 const VIEW_SETTLE_MS = 1200
+// How long a file drawing waits for the shared view tab, and how long it may then hold it: up to WAIT_MS to settle
+// plus the screenshot. 15 s in line plus a 30 s drawing stays under the ingress's 50 s. Alone a file draws in 2-5 s,
+// but under load one drawing stalled the tab for up to 180 s while every drawing behind it waited, so a drawing
+// past its limit closes the tab (stopping its renderer) and the agent is told to call again.
+const VIEW_LINE_MS = 15_000
+const DRAW_MS = WAIT_MS + 5000
+const SHOT_MS = 5000
 
 interface ModelStatus {
   state: 'idle' | 'loading' | 'ready' | 'failed'
@@ -235,33 +242,91 @@ function view(): Promise<Tab> {
   })
 }
 
+// Waiting text for a file drawing that couldn't get the view tab in time.
+export function viewBusy(path: string) {
+  return `Waiting to draw ${path}: the renderer is drawing other reviews' files first, so call the same tool again shortly.`
+}
+
+// Text for a drawing that stalled past DRAW_MS.
+export function viewStalled(path: string) {
+  return `Still drawing ${path} after ${DRAW_MS / 1000} s while the server is busy; the renderer was reset, so call the same tool again shortly.`
+}
+
+const GONE = Symbol('gone')
+
+// Runs work on the view tab in turn, moving to a fresh tab if a stalled drawing closed this one while the work
+// waited. Null if its turn didn't come by `line`.
+async function onViewTab<T>(work: (tab: Tab) => Promise<T>, line?: number): Promise<T | null> {
+  for (;;) {
+    const tab = await view()
+    const run = (): Promise<T | typeof GONE> => (tab.alive ? work(tab) : Promise.resolve(GONE))
+    const result = line === undefined ? await tab.exclusive(run) : await tab.exclusive(run, line)
+    if (result !== GONE) return result as T | null
+  }
+}
+
+// Runs one step of a drawing within its deadline; past it the tab is closed so nothing waits behind the stall.
+async function drawStep<T>(tab: Tab, deadline: number, what: string, path: string, step: (left: number) => Promise<T>) {
+  try {
+    return await step(Math.max(1, deadline - Date.now()))
+  } catch (error) {
+    if (Date.now() < deadline) throw error
+    log('agent_view_stalled', { path, step: what })
+    if (viewTab && (await viewTab.catch(() => null)) === tab) viewTab = null
+    void tab.close()
+    return GONE
+  }
+}
+
+// 'busy' if the view tab stayed busy with other reviews' files for VIEW_LINE_MS, 'stalled' if the drawing ran past
+// DRAW_MS.
 export async function drawFile(opened: Opened, path: string, width: number, height: number, raw: boolean) {
-  const tab = await view()
-  return tab.exclusive(async () => {
-    await tab.setSize(width, height)
-    await tab.call('view', { snapshot: opened.snapshot, path, raw, width, height })
+  const line = Date.now() + VIEW_LINE_MS
+  const result = await onViewTab(async (tab) => {
+    const deadline = Date.now() + DRAW_MS
+    if ((await drawStep(tab, deadline, 'size', path, (left) => tab.setSize(width, height, left))) === GONE)
+      return 'stalled' as const
+    const shown = await drawStep(tab, deadline, 'view', path, (left) =>
+      tab.callWithin(left, 'view', { snapshot: opened.snapshot, path, raw, width, height }),
+    )
+    if (shown === GONE) return 'stalled' as const
     const started = Date.now()
     let quietSince = 0
     let last: { busy: string | null; error: string | null; text: string } = { busy: 'Loading', error: null, text: '' }
     for (;;) {
       await wait(250)
-      last = await tab.call('viewStatus')
+      const status = await drawStep(tab, deadline, 'status', path, (left) =>
+        tab.callWithin<typeof last>(left, 'viewStatus'),
+      )
+      if (status === GONE) return 'stalled' as const
+      last = status
       if (last.busy) quietSince = 0
       else if (!quietSince) quietSince = Date.now()
       if (quietSince && Date.now() - quietSince > VIEW_SETTLE_MS) break
-      if (Date.now() - started > WAIT_MS) break
+      if (Date.now() - started > WAIT_MS || deadline - Date.now() < SHOT_MS) break
     }
-    const image = await tab.screenshot(width, height)
+    const image = await drawStep(tab, deadline, 'screenshot', path, (left) =>
+      tab.screenshot(width, height, 'png', left),
+    )
+    if (image === GONE) return 'stalled' as const
     return { image, status: last, timedOut: !!last.busy }
-  })
+  }, line)
+  return result ?? ('busy' as const)
 }
 
 export async function withViewTab<T>(work: (tab: Tab) => Promise<T>) {
-  const tab = await view()
-  return tab.exclusive(() => work(tab))
+  return (await onViewTab(work)) as T
 }
 
-export async function rasterize(svg: string, width: number, height: number, crop = false) {
-  const tab = await view()
-  return tab.exclusive(() => tab.call<string>('rasterize', { svg, width, height, background: '#ffffff', crop }))
+// 'busy' if the view tab stayed busy with other reviews' files for VIEW_LINE_MS, 'stalled' if drawing ran past
+// DRAW_MS.
+export async function rasterize(path: string, svg: string, width: number, height: number, crop = false) {
+  const line = Date.now() + VIEW_LINE_MS
+  const result = await onViewTab(async (tab) => {
+    const data = await drawStep(tab, Date.now() + DRAW_MS, 'rasterize', path, (left) =>
+      tab.callWithin<string>(left, 'rasterize', { svg, width, height, background: '#ffffff', crop }),
+    )
+    return data === GONE ? ('stalled' as const) : data
+  }, line)
+  return result ?? ('busy' as const)
 }

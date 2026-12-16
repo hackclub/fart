@@ -6,7 +6,7 @@ import { datasheet } from './datasheets.ts'
 import { edaInfo } from './eda.ts'
 import { listFiles, overview } from './files.ts'
 import { fileAt, looksBinary, openAt, readBytes, type Opened } from './repo.ts'
-import { WAIT_MS, drawFile, rasterize, useModel } from './scenes.ts'
+import { WAIT_MS, drawFile, rasterize, useModel, viewBusy, viewStalled } from './scenes.ts'
 
 // The tools FART offers AI agents that review hardware projects, over MCP (server/agent/mcp.ts).
 
@@ -262,7 +262,10 @@ const tools: Tool[] = [
       const entry = fileAt(opened, args.path)
       const width = clamp(int(args.width) ?? 1280, 400, 2000)
       const height = clamp(int(args.height) ?? 960, 300, 2000)
-      const { image, status, timedOut } = await drawFile(opened, entry.path, width, height, args.raw === true)
+      const drawn = await drawFile(opened, entry.path, width, height, args.raw === true)
+      if (drawn === 'busy') return viewBusy(entry.path)
+      if (drawn === 'stalled') return viewStalled(entry.path)
+      const { image, status, timedOut } = drawn
       const notes = [`${entry.path} (${Math.round(entry.size / 1024)} KB) as FART shows it.`]
       if (timedOut)
         notes.push(
@@ -537,11 +540,10 @@ const tools: Tool[] = [
         if (out.type === 'image/png') content.push({ type: 'image', data: out.data, mimeType: 'image/png' })
         else {
           needsBrowser()
-          content.push({
-            type: 'image',
-            data: await rasterize(out.data, width, height, what === 'schematic'),
-            mimeType: 'image/png',
-          })
+          const data = await rasterize(entry.path, out.data, width, height, what === 'schematic')
+          if (data === 'busy') return viewBusy(entry.path)
+          if (data === 'stalled') return viewStalled(entry.path)
+          content.push({ type: 'image', data, mimeType: 'image/png' })
         }
       }
       const notes = [
