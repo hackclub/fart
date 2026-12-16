@@ -17,8 +17,15 @@ interface ModelStatus {
 }
 
 const models = new Map<string, Promise<Tab>>()
-// Tool calls using each model; a tab in use is never closed, so concurrent reviews can briefly hold more than MODEL_TABS.
+// A tab is kept while a call uses it, while its model is still loading (the agent was told to call again) and for a
+// while after its last call (the agent is between turns), so concurrent reviews can hold more than MODEL_TABS; past
+// MAX_TABS new models wait their turn.
+const MAX_TABS = Math.max(MODEL_TABS, Number(process.env.AGENT_MAX_MODEL_TABS ?? 6))
+const KEEP_READY_MS = 120_000
+const KEEP_LOADING_MS = 600_000
 const users = new Map<string, number>()
+const lastUsed = new Map<string, number>()
+const ready = new Set<string>()
 let viewTab: Promise<Tab> | null = null
 
 function pageUrl() {
@@ -41,22 +48,36 @@ async function modelTab(opened: Opened, path: string) {
       models.set(key, existing)
       return { key, tab }
     }
-    models.delete(key)
+    forget(key)
   }
+  trim()
+  if (models.size >= MAX_TABS)
+    throw new AgentError('The renderer is busy with other reviews right now. Call this tool again in a minute.')
   const created = openTab(pageUrl())
   models.set(key, created)
-  trim()
-  created.catch(() => models.delete(key))
+  lastUsed.set(key, Date.now())
+  created.catch(() => forget(key))
   const tab = await created
   await tab.call('openModel', { key, snapshot: opened.snapshot, path })
   return { key, tab }
 }
 
+function forget(key: string) {
+  models.delete(key)
+  ready.delete(key)
+  lastUsed.delete(key)
+}
+
+function evictable(key: string) {
+  if (users.get(key)) return false
+  return Date.now() - (lastUsed.get(key) ?? 0) > (ready.has(key) ? KEEP_READY_MS : KEEP_LOADING_MS)
+}
+
 function trim() {
   for (const [key, tab] of models) {
     if (models.size <= MODEL_TABS) return
-    if (users.get(key)) continue
-    models.delete(key)
+    if (!evictable(key)) continue
+    forget(key)
     void tab.then((t) => t.close()).catch(() => undefined)
   }
 }
@@ -72,6 +93,7 @@ export async function useModel<T>(
     const ready = await readyModel(opened, path)
     return 'pending' in ready ? ready.pending : await work(ready)
   } finally {
+    if (models.has(key)) lastUsed.set(key, Date.now())
     const left = (users.get(key) ?? 1) - 1
     if (left) users.set(key, left)
     else users.delete(key)
@@ -87,13 +109,16 @@ async function readyModel(opened: Opened, path: string): Promise<Ready> {
   const started = Date.now()
   for (;;) {
     if (!tab.alive) {
-      models.delete(key)
+      forget(key)
       throw new AgentError('The renderer ran out of memory on this model. It may be too big to open on the server.')
     }
     const status = await tab.call<ModelStatus>('status')
-    if (status.state === 'ready') return { key, tab }
+    if (status.state === 'ready') {
+      ready.add(key)
+      return { key, tab }
+    }
     if (status.state === 'failed') {
-      models.delete(key)
+      forget(key)
       void tab.close()
       throw new AgentError(status.error ?? 'The model could not be opened.')
     }
