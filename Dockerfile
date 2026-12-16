@@ -27,6 +27,10 @@ RUN npm run build
 # The KiCad worker (deployed separately with `--target kicad`) runs kicad-cli for the design and electrical
 # rules checks. KiCad's image has no libraries; the worker never needs them.
 FROM docker.io/kicad/kicad:10.0.9 AS kicad
+USER root
+RUN apt-get update -qq && \
+    apt-get upgrade -y --no-install-recommends && \
+    rm -rf /var/lib/apt/lists /var/cache/apt/archives
 COPY --from=base /usr/local/bin/node /usr/local/bin/node
 ENV NODE_ENV=production PORT=3000
 WORKDIR /app
@@ -38,6 +42,7 @@ CMD ["node", "server/kicad.ts"]
 FROM base
 # Chromium renders models and drawings for AI agents (/mcp) with FART's own viewers, in software (SwiftShader).
 RUN apt-get update -qq && \
+    apt-get upgrade -y --no-install-recommends && \
     apt-get install --no-install-recommends -y chromium fonts-dejavu-core && \
     rm -rf /var/lib/apt/lists /var/cache/apt/archives
 # The server only needs node; the bundled package managers are dead weight with their own CVEs.
