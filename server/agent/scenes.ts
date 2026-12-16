@@ -22,7 +22,7 @@ const models = new Map<string, Promise<Tab>>()
 // MAX_TABS new models wait their turn.
 const MAX_TABS = Math.max(MODEL_TABS, Number(process.env.AGENT_MAX_MODEL_TABS ?? 6))
 const KEEP_READY_MS = 120_000
-const KEEP_LOADING_MS = 600_000
+const KEEP_LOADING_MS = 180_000
 const users = new Map<string, number>()
 const lastUsed = new Map<string, number>()
 const ready = new Set<string>()

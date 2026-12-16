@@ -239,7 +239,7 @@ async function check({ files, board, schematic }: Request) {
     const project = await writeProject(dir, files)
     if (board) {
       const output = join(dir, 'drc.json')
-      const args = ['pcb', 'drc', '--format', 'json', '--severity-all', '--units', 'mm', '-o', output]
+      const args = ['pcb', 'drc', '--refill-zones', '--format', 'json', '--severity-all', '--units', 'mm', '-o', output]
       if (schematic) args.push('--schematic-parity')
       await run([...args, join(project, board)], dir)
         .then(async () => issues.push(...drcIssues(JSON.parse(await readFile(output, 'utf8')))))
