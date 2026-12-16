@@ -12,7 +12,8 @@ const MAX_SIDE = 2000
 const MAX_LABELS = 40
 const MAX_MEASURE_PAIRS = 2500
 const MAX_INTERFERENCE_PAIRS = 40_000
-const INTERFERENCE_MS = 90_000
+// Under the ~60 s ingress timeout Fabricate reaches FART through.
+const INTERFERENCE_MS = 30_000
 const OVERLAP_SAMPLES = 3000
 const OVERLAP_PAIRS = 30
 const LABEL_FONT = '600 13px ui-sans-serif, system-ui, sans-serif'
@@ -872,3 +873,197 @@ function overlapVolume(loaded: Loaded, a: number, b: number) {
 }
 
 export { VIEWS }
+
+const mmPerUnit = (model: ModelData) => ({ mm: 1, cm: 10, m: 1000, in: 25.4, unknown: 1 })[model.unit] ?? 1
+
+// Groups parts into clusters that touch (within `gap`) and lists every cluster apart from the main one: parts that
+// float in the model with nothing holding them.
+export function support(
+  loaded: Loaded,
+  options: { gap?: number; joints?: RenderOptions['joints']; include_hidden?: boolean },
+) {
+  const started = performance.now()
+  const notes: string[] = []
+  const { model, index } = loaded
+  const unit = unitOf(model)
+  assembled(loaded, options.joints, notes)
+  const gap = Math.max(0, options.gap ?? 0.2 / mmPerUnit(model))
+  const hiddenInFile = new Set(options.include_hidden ? [] : (model.hidden ?? []))
+  const ids = model.parts.map((_, id) => id).filter((id) => !hiddenInFile.has(id))
+  const boxes = model.parts.map((_, id) => worldBox(loaded, id).expandByScalar(gap / 2))
+  const parent = model.parts.map((_, id) => id)
+  const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x])))
+  const join = (a: number, b: number) => {
+    parent[find(a)] = find(b)
+  }
+
+  const sorted = ids.slice().sort((a, b) => boxes[a].min.x - boxes[b].min.x)
+  let pairs = 0
+  let skipped = 0
+  let timedOut = false
+  for (let i = 0; i < sorted.length && !timedOut; i++) {
+    const a = sorted[i]
+    for (let j = i + 1; j < sorted.length; j++) {
+      const b = sorted[j]
+      if (boxes[b].min.x > boxes[a].max.x) break
+      if (!boxes[a].intersectsBox(boxes[b]) || find(a) === find(b)) continue
+      if (performance.now() - started > INTERFERENCE_MS) {
+        timedOut = true
+        break
+      }
+      pairs++
+      if (index.groups[a] === index.groups[b] && boxes[a].equals(boxes[b])) {
+        join(a, b)
+        continue
+      }
+      const result = closest(loaded, a, b)
+      if (result.distance <= gap) join(a, b)
+      else skipped++
+    }
+  }
+
+  const clusters = new Map<number, number[]>()
+  for (const id of ids) clusters.set(find(id), [...(clusters.get(find(id)) ?? []), id])
+  const weight = (members: number[]) =>
+    members.reduce((sum, id) => {
+      const size = worldBox(loaded, id).getSize(new THREE.Vector3())
+      return sum + Math.max(model.parts[id].volume, 0) || sum + size.x * size.y * size.z
+    }, 0)
+  const ranked = [...clusters.values()].sort((a, b) => weight(b) - weight(a))
+  const main = ranked[0] ?? []
+  const loose = ranked.slice(1)
+  const mainBox = main.reduce((box, id) => box.union(worldBox(loaded, id)), new THREE.Box3())
+
+  const name = (id: number) => `${id} ${label(loaded, id)} [${index.categories[id]}]`
+  const lines = [...notes]
+  lines.push(
+    `Grouped ${ids.length} parts by contact (touching or within ${fixed(gap)} ${unit}) in ${Math.round(performance.now() - started)} ms: ${clusters.size} group${clusters.size === 1 ? '' : 's'}.`,
+  )
+  if (timedOut) lines.push('Stopped early at the time limit; some groups may really be joined.')
+  lines.push(
+    `Main group: ${main.length} parts, ${dims(mainBox.getSize(new THREE.Vector3()).toArray(), unit)}.`,
+    'Contact only means the shapes touch in the model; it does not show that a part is fastened.',
+  )
+  if (!loose.length) {
+    lines.push('Every part touches the rest of the model.')
+    return lines.join('\n')
+  }
+  lines.push('', `Groups that touch nothing in the main group (${loose.length}), biggest first:`)
+  for (const members of loose.slice(0, 40)) {
+    const box = members.reduce((b, id) => b.union(worldBox(loaded, id)), new THREE.Box3())
+    let nearest = Infinity
+    let to = -1
+    let from = -1
+    const candidates = members
+      .flatMap((a) => main.map((b) => [a, b, boxGap(worldBox(loaded, a), worldBox(loaded, b))] as const))
+      .sort((x, y) => x[2] - y[2])
+      .slice(0, 8)
+    for (const [a, b] of candidates) {
+      const d = closest(loaded, a, b).distance
+      if (d < nearest) [nearest, to, from] = [d, b, a]
+    }
+    const listed = members.slice(0, 6).map(name).join('; ')
+    lines.push(
+      `- ${members.length} part${members.length === 1 ? '' : 's'} (${dims(box.getSize(new THREE.Vector3()).toArray(), unit)}): ${listed}${members.length > 6 ? `; … ${members.length - 6} more` : ''}${to >= 0 ? `. Nearest main-group part: ${name(to)}, ${fixed(nearest)} ${unit} from ${from}` : ''}.`,
+    )
+  }
+  if (loose.length > 40) lines.push(`… ${loose.length - 40} more groups`)
+  return lines.join('\n')
+}
+
+const PORT =
+  /usb|type[-_ ]?c|barrel|dc[-_ ]?(jack|socket|power)|(?<![a-z])(micro[-_ ]?b|mini[-_ ]?b|jack|trrs|trs|xlr|pico|nano|sd[-_ ]?card|tf[-_ ]?card)(?![a-z])|audio|pj-?\d|rj-?45|ethernet|hdmi|micro[-_ ]?sd|xiao|devkit|arduino|pro[-_ ]?micro|teensy|blackpill/i
+const PORT_RAYS = 5
+
+// Casts rays sideways out of each connector (and dev board with a USB port) to see whether a cable could reach it.
+export function ports(loaded: Loaded, options: { parts?: Selector; reach?: number; joints?: RenderOptions['joints'] }) {
+  const notes: string[] = []
+  const { model, index, scene } = loaded
+  const unit = unitOf(model)
+  assembled(loaded, options.joints, notes)
+  const hiddenInFile = new Set(model.hidden ?? [])
+  const visible = model.parts.map((_, id) => id).filter((id) => !hiddenInFile.has(id))
+
+  // A connector is often several bodies under one component (KiCad exports the shell and pins apart), so the
+  // bodies under the deepest component whose name looks like a connector are tested together.
+  const groups = new Map<object | number, number[]>()
+  const titles = new Map<object | number, string>()
+  if (options.parts) for (const id of select(model, index, options.parts).ids) groups.set(id, [id])
+  else
+    for (const id of visible) {
+      const node = index.trails[id].findLast((n) => PORT.test(n.name))
+      const key = node ?? (PORT.test(model.parts[id].name) ? id : null)
+      if (key === null) continue
+      groups.set(key, [...(groups.get(key) ?? []), id])
+      if (node) titles.set(node, node.name)
+    }
+  const lines = [...notes]
+  if (!groups.size) {
+    lines.push(
+      'No connectors found by name (USB, Type-C, barrel/DC jack, audio jack, RJ45, HDMI, SD, XLR, or dev boards like Pico, XIAO, ESP32 DevKit). Pass parts to check others.',
+    )
+    return lines.join('\n')
+  }
+
+  const up = model.upAxis === 'z' ? 2 : 1
+  const sideways = [0, 1, 2].filter((a) => a !== up)
+  const boxes = scene.views.map((_, id) => worldBox(loaded, id))
+  const inverses = scene.views.map((view) => new THREE.Matrix4().copy(view.mesh.matrixWorld).invert())
+  const reach = options.reach ?? scene.bounds.getSize(new THREE.Vector3()).length() * 2
+  // Double-sided, so a ray starting inside a part (a connector pushed into a case wall) still counts as blocked.
+  const firstHit = (ray: THREE.Ray, own: Set<number>) => {
+    let best: { id: number; distance: number } | null = null
+    for (const id of visible) {
+      if (own.has(id) || !ray.intersectsBox(boxes[id])) continue
+      const mesh = scene.views[id].mesh
+      const hit = bvhOf(mesh.geometry).raycastFirst(ray.clone().applyMatrix4(inverses[id]), THREE.DoubleSide)
+      if (!hit) continue
+      const distance = hit.point.clone().applyMatrix4(mesh.matrixWorld).distanceTo(ray.origin)
+      if (distance <= reach && (!best || distance < best.distance)) best = { id, distance }
+    }
+    return best
+  }
+  const name = (id: number) => `${id} ${label(loaded, id)}`
+  lines.push(
+    `Rays cast sideways from ${groups.size} connector${groups.size === 1 ? '' : 's'}, ${PORT_RAYS}×${PORT_RAYS} per side${options.reach ? `, up to ${fixed(reach)} ${unit}` : ''}. A side is open when most rays leave the whole model without hitting anything; a cable needs an open side in front of the plug end (for a dev board, the USB is on one of its short ends). Rays that hit a far wall inside the case count as blocked.`,
+    '',
+  )
+  for (const [key, members] of [...groups].slice(0, 30)) {
+    const own = new Set(members)
+    const box = members.reduce((b, id) => b.union(boxes[id]), new THREE.Box3())
+    const size = box.getSize(new THREE.Vector3())
+    const sides: string[] = []
+    let open = 0
+    for (const axis of sideways)
+      for (const sign of [-1, 1]) {
+        const dir = new THREE.Vector3().setComponent(axis, sign)
+        const [u, v] = [0, 1, 2].filter((a) => a !== axis)
+        let escaped = 0
+        const blockers = new Map<number, number>()
+        for (let i = 0; i < PORT_RAYS; i++)
+          for (let j = 0; j < PORT_RAYS; j++) {
+            const origin = new THREE.Vector3()
+            origin.setComponent(axis, sign > 0 ? box.max.getComponent(axis) : box.min.getComponent(axis))
+            origin.setComponent(u, box.min.getComponent(u) + ((i + 0.5) / PORT_RAYS) * size.getComponent(u))
+            origin.setComponent(v, box.min.getComponent(v) + ((j + 0.5) / PORT_RAYS) * size.getComponent(v))
+            const hit = firstHit(new THREE.Ray(origin, dir), own)
+            if (!hit) escaped++
+            else blockers.set(hit.id, Math.min(blockers.get(hit.id) ?? Infinity, hit.distance))
+          }
+        const share = escaped / (PORT_RAYS * PORT_RAYS)
+        if (share >= 0.6) open++
+        const top = [...blockers].sort((a, b) => a[1] - b[1])[0]
+        sides.push(
+          `${sign > 0 ? '+' : '-'}${'XYZ'[axis]} (${fixed(size.getComponent(u))}×${fixed(size.getComponent(v))} face) ${Math.round(share * 100)}% open${top ? `, nearest blocker ${name(top[0])} at ${fixed(top[1])} ${unit}` : ''}`,
+        )
+      }
+    const title = !titles.has(key)
+      ? name(members[0])
+      : `${titles.get(key)} (${members.length} bodies: ${members.slice(0, 4).join(', ')}${members.length > 4 ? '…' : ''})`
+    lines.push(
+      `- ${title}, ${dims(size.toArray(), unit)}: ${open ? `${open} open side${open === 1 ? '' : 's'}` : 'ENCLOSED, no open side'}. ${sides.join('; ')}.`,
+    )
+  }
+  if (groups.size > 30) lines.push(`… ${groups.size - 30} more; pass parts to check them.`)
+  return lines.join('\n')
+}

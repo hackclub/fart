@@ -45,7 +45,8 @@ Server-side conversion needs `step2glb`: build it with `sh vendor/step2glb/build
 | `model_info` | A 3D model's units, size, assembly tree, joints and parts table, with each part's id and a guessed category (board, electronics, hardware, mechanical) |
 | `render_model` | Rendered views with camera, projection, isolate/hide/highlight, x-ray, section cuts, explode, joint positions, id labels, category colours and annotations |
 | `measure_model`, `check_interference` | Clearances and closest points between parts; crossing parts with estimated overlap volume, contacts and duplicates |
-| `pcb_info`, `render_pcb`, `kicad_checks` | KiCad summaries (outline, layers, footprints, routing, nets, schematic BOM, schematic/board parity), pictures drawn by KiCad, DRC and ERC |
+| `check_support`, `check_ports` | Parts or sub-assemblies touching nothing (floating, unmounted); whether a cable can reach each connector or dev board, by rays cast out of it |
+| `pcb_info`, `render_pcb`, `kicad_checks` | KiCad summaries (outline, layers, footprints, connectors' distance from the board edge, routing, nets, schematic BOM, schematic/board parity), pictures drawn by KiCad, DRC (zones refilled first) and ERC |
 | `list_commits`, `compare_commits` | History and what changed between two commits |
 
 Every tool takes `repo` and an optional `ref` (commit, branch or tag), so a review can pin one commit.

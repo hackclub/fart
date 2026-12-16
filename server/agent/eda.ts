@@ -133,38 +133,57 @@ function boardSummary(tree: Node[], detail: { footprints?: boolean; nets?: boole
   // Board outline from every Edge.Cuts shape, including ones inside footprints.
   const xs: number[] = []
   const ys: number[] = []
+  const edges: number[][] = []
   let outlineShapes = 0
-  const addShape = (shape: Node[], origin: number[] | null, angle: number) => {
-    const layer = value(child(shape, 'layer'))
-    if (layer !== 'Edge.Cuts') return
-    outlineShapes++
-    const kind = head(shape)
-    const points: number[][] = []
-    for (const key of ['start', 'mid', 'end', 'center']) {
-      const p = xy(child(shape, key))
-      if (p) points.push(p)
-    }
-    for (const pts of children(shape, 'pts')) for (const p of children(pts, 'xy')) points.push(xy(p)!)
-    if (kind?.endsWith('circle')) {
+  const place = (origin: number[] | null, angle: number) => (p: number[]) => {
+    if (!origin) return p
+    const a = (-angle * Math.PI) / 180
+    return [origin[0] + p[0] * Math.cos(a) - p[1] * Math.sin(a), origin[1] + p[0] * Math.sin(a) + p[1] * Math.cos(a)]
+  }
+  // The shape's outline as segments, in board coordinates.
+  const outline = (shape: Node[], origin: number[] | null, angle: number) => {
+    const kind = head(shape) ?? ''
+    const to = place(origin, angle)
+    const start = xy(child(shape, 'start'))
+    const end = xy(child(shape, 'end'))
+    const mid = xy(child(shape, 'mid'))
+    let points: number[][] = []
+    let closed = false
+    if (kind.endsWith('rect') && start && end) {
+      points = [start, [end[0], start[1]], end, [start[0], end[1]]]
+      closed = true
+    } else if (kind.endsWith('circle')) {
       const c = xy(child(shape, 'center'))
-      const e = xy(child(shape, 'end'))
-      if (c && e) {
-        const r = Math.hypot(e[0] - c[0], e[1] - c[1])
-        points.push([c[0] - r, c[1] - r], [c[0] + r, c[1] + r])
+      if (c && end) {
+        const r = Math.hypot(end[0] - c[0], end[1] - c[1])
+        points = Array.from({ length: 16 }, (_, i) => [
+          c[0] + r * Math.cos((i * Math.PI) / 8),
+          c[1] + r * Math.sin((i * Math.PI) / 8),
+        ])
+        closed = true
       }
-    }
+    } else if (kind.endsWith('arc') && start && end) points = mid ? [start, mid, end] : [start, end]
+    else if (kind.endsWith('poly') || kind.endsWith('curve')) {
+      for (const pts of children(shape, 'pts')) for (const p of children(pts, 'xy')) points.push(xy(p)!)
+      closed = kind.endsWith('poly')
+    } else if (start && end) points = [start, end]
+    points = points.map(to)
+    const segments: number[][] = []
+    for (let i = 0; i + 1 < points.length; i++) segments.push([...points[i], ...points[i + 1]])
+    if (closed && points.length > 2) segments.push([...points[points.length - 1], ...points[0]])
+    return { points, segments }
+  }
+  const addShape = (shape: Node[], origin: number[] | null, angle: number) => {
+    if (value(child(shape, 'layer')) !== 'Edge.Cuts') return
+    outlineShapes++
+    const { points, segments } = outline(shape, origin, angle)
+    edges.push(...segments)
     for (const [x, y] of points) {
-      let px = x
-      let py = y
-      if (origin) {
-        const a = (-angle * Math.PI) / 180
-        px = origin[0] + x * Math.cos(a) - y * Math.sin(a)
-        py = origin[1] + x * Math.sin(a) + y * Math.cos(a)
-      }
-      xs.push(px)
-      ys.push(py)
+      xs.push(x)
+      ys.push(y)
     }
   }
+  const connectors: { reference: string; label: string; points: number[][] }[] = []
   for (const node of pcb)
     if (Array.isArray(node) && /^gr_(line|arc|rect|circle|poly|curve)$/.test(head(node) ?? '')) addShape(node, null, 0)
 
@@ -213,6 +232,20 @@ function boardSummary(tree: Node[], detail: { footprints?: boolean; nets?: boole
       if (net) padNets.set(net, (padNets.get(net) ?? new Set()).add(reference))
     }
     if (!reference.startsWith('#')) refs.set(reference, { value: val, footprint: name })
+    if (PORT.test(`${name} ${val}`) && !/pin_?header|pinheader|jst|molex|socket_?strip/i.test(name)) {
+      const points: number[][] = []
+      for (const node of fp)
+        if (Array.isArray(node) && /^fp_(line|arc|rect|circle|poly)$/.test(head(node) ?? '')) {
+          const layer = value(child(node, 'layer')) ?? ''
+          if (/CrtYd$/.test(layer)) points.push(...outline(node, at, angle).points)
+        }
+      if (!points.length)
+        for (const pad of children(fp, 'pad')) {
+          const p = xy(child(pad, 'at'))
+          if (p) points.push(place(at, angle)(p))
+        }
+      if (points.length) connectors.push({ reference, label: `${val || name} (${name})`, points })
+    }
     rows.push(
       `${reference} | ${val} | ${name} | ${layer.startsWith('B.') ? 'back' : 'front'} | ${fixed(at[0])}, ${fixed(at[1])}${attr ? ` | ${attr}` : ''}`,
     )
@@ -223,6 +256,18 @@ function boardSummary(tree: Node[], detail: { footprints?: boolean; nets?: boole
     lines.push(`Board outline (Edge.Cuts, ${outlineShapes} shapes): ${fixed(w)} × ${fixed(h)} mm.`)
   } else lines.push('No board outline on Edge.Cuts.')
   lines.push(`${footprints.length} footprints: ${smd} SMD, ${tht} through-hole, ${back} on the back.`)
+  if (connectors.length && edges.length) {
+    lines.push(
+      'Connectors and dev boards against the board edge (courtyard, nearest side; a plug usually needs the connector at or over the edge, unless a cable or the case reaches in):',
+    )
+    for (const c of connectors.slice(0, 20)) {
+      const gap = edgeGap(c.points, edges)
+      if (gap === null) continue
+      lines.push(
+        `- ${c.reference} ${c.label}: ${gap.distance <= 0 ? `reaches the edge (${fixed(-gap.distance)} mm over)` : `${fixed(gap.distance)} mm inside`}, towards ${gap.side}.`,
+      )
+    }
+  }
 
   const segments = children(pcb, 'segment')
   const arcs = children(pcb, 'arc')
@@ -321,6 +366,40 @@ function boardSummary(tree: Node[], detail: { footprints?: boolean; nets?: boole
       lines.push(`${name || '(no name)'}: ${[...set].join(', ')}${routedNets.has(name) ? '' : ' (no tracks)'}`)
   }
   return { lines, refs }
+}
+
+const PORT =
+  /usb|type[-_ ]?c|barrel|dc[-_ ]?(jack|socket|power)|(?<![a-z])(micro[-_ ]?b|mini[-_ ]?b|jack|trrs|trs|xlr|pico|nano|sd[-_ ]?card|tf[-_ ]?card)(?![a-z])|audio|pj-?\d|rj-?45|ethernet|hdmi|micro[-_ ]?sd|xiao|devkit|arduino|pro[-_ ]?micro|teensy|blackpill/i
+
+// How far a footprint's extent is from the board edge along the four axis directions; negative when it sticks out.
+function edgeGap(points: number[][], edges: number[][]) {
+  const xs = points.map((p) => p[0])
+  const ys = points.map((p) => p[1])
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]
+  const cx = (x0 + x1) / 2
+  const cy = (y0 + y1) / 2
+  let best: { distance: number; side: string } | null = null
+  for (const [dx, dy, half, side] of [
+    [1, 0, (x1 - x0) / 2, '+X (right)'],
+    [-1, 0, (x1 - x0) / 2, '-X (left)'],
+    [0, 1, (y1 - y0) / 2, '+Y (bottom)'],
+    [0, -1, (y1 - y0) / 2, '-Y (top)'],
+  ] as const) {
+    let t = Infinity
+    for (const [ax, ay, bx, by] of edges) {
+      const ex = bx - ax
+      const ey = by - ay
+      const den = dx * ey - dy * ex
+      if (Math.abs(den) < 1e-12) continue
+      const s = ((ax - cx) * ey - (ay - cy) * ex) / den
+      const u = ((ax - cx) * dy - (ay - cy) * dx) / den
+      if (s > 0 && u >= 0 && u <= 1) t = Math.min(t, s)
+    }
+    if (t === Infinity) continue
+    const distance = t - half
+    if (!best || distance < best.distance) best = { distance, side }
+  }
+  return best
 }
 
 const pct = (part: number, whole: number) => `${Math.round((part / whole) * 100)}%`

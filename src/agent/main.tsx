@@ -5,7 +5,18 @@ import type { SnapshotData } from '../hurt/types'
 import { repoEndpoints, snapshotSource } from '../hurt/core/api'
 import { makeFile } from '../hurt/core/classify'
 import Viewer, { confirmLargeFile } from '../hurt/viewers/Viewer'
-import { closeModel, interference, measure, openModel, render, summary, type Loaded, type RenderOptions } from './model'
+import {
+  closeModel,
+  interference,
+  measure,
+  openModel,
+  ports,
+  render,
+  summary,
+  support,
+  type Loaded,
+  type RenderOptions,
+} from './model'
 import type { Selector } from './parts'
 
 // The page FART's server drives in headless Chromium to answer AI agents. It is served only on the server's
@@ -72,6 +83,8 @@ const api = {
   render: (key: string, options: RenderOptions) => render(current(key), options),
   measure: (key: string, options: Parameters<typeof measure>[1]) => measure(current(key), options),
   interference: (key: string, options: Parameters<typeof interference>[1]) => interference(current(key), options),
+  support: (key: string, options: Parameters<typeof support>[1]) => support(current(key), options),
+  ports: (key: string, options: Parameters<typeof ports>[1]) => ports(current(key), options),
 
   view(input: { snapshot: SnapshotData; path: string; raw?: boolean; width: number; height: number }) {
     const { source, file } = fileIn(input.snapshot, input.path)

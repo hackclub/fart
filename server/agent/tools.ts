@@ -391,6 +391,52 @@ const tools: Tool[] = [
       ),
   },
   {
+    name: 'check_support',
+    title: 'Find floating parts',
+    description:
+      "Groups a 3D model's parts by contact (touching or within a small gap) and lists every group that touches nothing in the main assembly: parts or whole sub-assemblies floating in space with nothing holding them, a sign that mounting or fastening wasn't modelled. Contact doesn't prove a part is fastened, so look at renders too.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo: REPO,
+        ref: REF,
+        path: PATH,
+        gap: {
+          type: 'number',
+          description: 'Parts closer than this many model units count as touching (default 0.2 mm).',
+        },
+        joints: JOINTS,
+        include_hidden: { type: 'boolean', description: 'Include parts the file hides.' },
+      },
+      required: ['repo', 'path'],
+    },
+    run: (args) =>
+      withModel(args, (tab, key) => tab.call<string>('support', key, pick(args, ['gap', 'joints', 'include_hidden']))),
+  },
+  {
+    name: 'check_ports',
+    title: 'Check connectors can be reached',
+    description:
+      'Finds connectors in a 3D model by name (USB, Type-C, barrel/DC jacks, audio jacks, RJ45, HDMI, SD slots, XLR, and dev boards such as Pico, XIAO or ESP32 DevKits) and casts rays sideways out of each one to see whether a cable could reach it: for each side, how much is open and the first part in the way (usually a case wall). A port enclosed on every side has no opening in front of it. Pass parts to check other parts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo: REPO,
+        ref: REF,
+        path: PATH,
+        parts: {
+          ...SELECTOR,
+          description: 'Check these parts instead of the ones found by name. ' + SELECTOR.description,
+        },
+        reach: { type: 'number', description: 'How far to look, in model units (default 60 mm).' },
+        joints: JOINTS,
+      },
+      required: ['repo', 'path'],
+    },
+    run: (args) =>
+      withModel(args, (tab, key) => tab.call<string>('ports', key, pick(args, ['parts', 'reach', 'joints']))),
+  },
+  {
     name: 'pcb_info',
     title: 'KiCad design summary',
     description:

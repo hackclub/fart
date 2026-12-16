@@ -18,18 +18,26 @@ export const CATEGORIES: Category[] = ['board', 'electronics', 'hardware', 'mech
 
 export interface PartIndex {
   paths: string[][]
+  // The assembly nodes above each part, outermost first, for telling apart instances that share a name.
+  trails: ModelNode[][]
   categories: Category[]
   groups: number[]
 }
 
 export function indexParts(model: ModelData): PartIndex {
   const paths: string[][] = model.parts.map(() => [])
-  const walk = (node: ModelNode, trail: string[]) => {
+  const trails: ModelNode[][] = model.parts.map(() => [])
+  const walk = (node: ModelNode, trail: string[], nodes: ModelNode[]) => {
     const here = node.name ? [...trail, node.name] : trail
-    for (const part of node.parts) if (paths[part] && paths[part].length === 0) paths[part] = here
-    for (const child of node.children) walk(child, here)
+    const hereNodes = node.name ? [...nodes, node] : nodes
+    for (const part of node.parts)
+      if (paths[part] && paths[part].length === 0) {
+        paths[part] = here
+        trails[part] = hereNodes
+      }
+    for (const child of node.children) walk(child, here, hereNodes)
   }
-  walk(model.root, [])
+  walk(model.root, [], [])
   const shared = new Map<Float32Array, number>()
   const groups = model.parts.map((part, id) => {
     const first = shared.get(part.position)
@@ -37,7 +45,7 @@ export function indexParts(model: ModelData): PartIndex {
     shared.set(part.position, id)
     return id
   })
-  return { paths, categories: model.parts.map((part, id) => categorize(part, paths[id])), groups }
+  return { paths, trails, categories: model.parts.map((part, id) => categorize(part, paths[id])), groups }
 }
 
 function categorize(part: ModelPart, path: string[]): Category {
