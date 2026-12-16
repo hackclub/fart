@@ -313,7 +313,7 @@ const tools: Tool[] = [
       required: ['repo', 'path'],
     },
     run: (args) =>
-      withModel(args, async (tab, key) => {
+      withModel(args, async (tab, key, budget) => {
         const options = pick(
           args,
           Object.keys(RENDER_PROPERTIES).filter((k) => k !== 'views'),
@@ -322,7 +322,7 @@ const tools: Tool[] = [
         const content: Content[] = []
         const started = Date.now()
         for (const [i, view] of views.entries()) {
-          if (i && Date.now() - started > WAIT_MS * 0.6) {
+          if (i && budget - (Date.now() - started) < RENDER_RESERVE_MS) {
             const rest = views.slice(i).map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
             content.push({
               type: 'text',
@@ -386,8 +386,11 @@ const tools: Tool[] = [
       required: ['repo', 'path'],
     },
     run: (args) =>
-      withModel(args, (tab, key) =>
-        tab.call<string>('interference', key, pick(args, ['parts', 'with', 'tolerance', 'joints', 'include_hidden'])),
+      withModel(args, (tab, key, budget) =>
+        tab.call<string>('interference', key, {
+          ...pick(args, ['parts', 'with', 'tolerance', 'joints', 'include_hidden']),
+          budget_ms: budget,
+        }),
       ),
   },
   {
@@ -403,7 +406,8 @@ const tools: Tool[] = [
         path: PATH,
         gap: {
           type: 'number',
-          description: 'Parts closer than this many model units count as touching (default 0.2 mm).',
+          description:
+            'Parts closer than this many model units count as touching (default 0.5 mm, a typical clearance fit).',
         },
         joints: JOINTS,
         include_hidden: { type: 'boolean', description: 'Include parts the file hides.' },
@@ -411,7 +415,9 @@ const tools: Tool[] = [
       required: ['repo', 'path'],
     },
     run: (args) =>
-      withModel(args, (tab, key) => tab.call<string>('support', key, pick(args, ['gap', 'joints', 'include_hidden']))),
+      withModel(args, (tab, key, budget) =>
+        tab.call<string>('support', key, { ...pick(args, ['gap', 'joints', 'include_hidden']), budget_ms: budget }),
+      ),
   },
   {
     name: 'check_ports',
@@ -434,7 +440,9 @@ const tools: Tool[] = [
       required: ['repo', 'path'],
     },
     run: (args) =>
-      withModel(args, (tab, key) => tab.call<string>('ports', key, pick(args, ['parts', 'reach', 'joints']))),
+      withModel(args, (tab, key, budget) =>
+        tab.call<string>('ports', key, { ...pick(args, ['parts', 'reach', 'joints']), budget_ms: budget }),
+      ),
   },
   {
     name: 'pcb_info',
@@ -691,11 +699,21 @@ function summarizeChecks(report: unknown) {
   return lines.join('\n')
 }
 
-async function withModel(args: Args, work: (tab: Tab, key: string) => Promise<Content[] | string>) {
+// The time a model tool may still spend computing once its model is open, so the whole call stays under the ingress
+// timeout even after waiting for the model or for another call on the same tab.
+const CALL_MS = WAIT_MS + 8000
+const MIN_BUDGET_MS = 5000
+// A render of a big model under load can take this long; no new view starts with less time left.
+const RENDER_RESERVE_MS = 15_000
+
+async function withModel(args: Args, work: (tab: Tab, key: string, budget: number) => Promise<Content[] | string>) {
+  const started = Date.now()
   needsBrowser()
   const opened = await openAt(args.repo, args.ref)
   const entry = fileAt(opened, args.path)
-  return useModel(opened, entry.path, (ready) => ready.tab.exclusive(() => work(ready.tab, ready.key)))
+  return useModel(opened, entry.path, (ready) =>
+    ready.tab.exclusive(() => work(ready.tab, ready.key, Math.max(MIN_BUDGET_MS, CALL_MS - (Date.now() - started)))),
+  )
 }
 
 function needsBrowser() {

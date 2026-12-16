@@ -614,6 +614,27 @@ function worldBox(loaded: Loaded, id: number) {
   return new THREE.Box3().setFromObject(loaded.scene.views[id].mesh)
 }
 
+const supportProgress = new WeakMap<Loaded, { settings: string; parent: number[]; next: number }>()
+
+// Whether two parts cross or come within `gap`, stopping at the first point that close instead of finding the closest.
+function touching(loaded: Loaded, a: number, b: number, gap: number) {
+  const A = loaded.scene.views[a].mesh
+  const B = loaded.scene.views[b].mesh
+  const toA = new THREE.Matrix4().copy(A.matrixWorld).invert().multiply(B.matrixWorld)
+  const bvh = bvhOf(A.geometry)
+  if (bvh.intersectsGeometry(B.geometry, toA)) return true
+  B.geometry.boundsTree ??= bvhOf(B.geometry)
+  // The search runs in A's own coordinates, which CAD exports often scale.
+  const local = gap / A.matrixWorld.getMaxScaleOnAxis()
+  const t1 = {} as { point?: THREE.Vector3 }
+  const t2 = {} as { point?: THREE.Vector3 }
+  // Only the early exit: three-mesh-bvh 0.9.16's maxThreshold misses close pairs on rotated parts.
+  if (!bvh.closestPointToGeometry(B.geometry, toA, t1 as never, t2 as never, local, Infinity)) return false
+  const pa = t1.point!.clone().applyMatrix4(A.matrixWorld)
+  const pb = t2.point!.clone().applyMatrix4(B.matrixWorld)
+  return pa.distanceTo(pb) <= gap
+}
+
 function closest(loaded: Loaded, a: number, b: number) {
   const A = loaded.scene.views[a].mesh
   const B = loaded.scene.views[b].mesh
@@ -724,9 +745,11 @@ export function interference(
     tolerance?: number
     joints?: RenderOptions['joints']
     include_hidden?: boolean
+    budget_ms?: number
   },
 ) {
   const started = performance.now()
+  const budget = options.budget_ms ?? INTERFERENCE_MS
   const notes: string[] = []
   const { model, index } = loaded
   const unit = unitOf(model)
@@ -761,7 +784,7 @@ export function interference(
   const near: { a: number; b: number; distance: number }[] = []
   let checked = 0
   for (const [a, b] of candidates) {
-    if (performance.now() - started > INTERFERENCE_MS) break
+    if (performance.now() - started > budget) break
     checked++
     const A = loaded.scene.views[a].mesh
     const B = loaded.scene.views[b].mesh
@@ -789,9 +812,11 @@ export function interference(
     }
   }
 
-  const scored = crossing
-    .slice(0, OVERLAP_PAIRS * 4)
-    .map((pair) => ({ ...pair, overlap: overlapVolume(loaded, pair.a, pair.b) }))
+  const scored: ((typeof crossing)[number] & { overlap: number | null })[] = []
+  for (const pair of crossing.slice(0, OVERLAP_PAIRS * 4)) {
+    if (scored.length && performance.now() - started > budget) break
+    scored.push({ ...pair, overlap: overlapVolume(loaded, pair.a, pair.b) })
+  }
   const mmPerUnit = { mm: 1, cm: 10, m: 1000, in: 25.4, unknown: 1 }[model.unit] ?? 1
   const floor = (0.5 / mmPerUnit) ** 3
   const smaller = (p: { a: number; b: number }) =>
@@ -805,7 +830,7 @@ export function interference(
     `Checked ${checked} of ${candidates.length} part pairs whose bounding boxes overlap (${pool.length} parts${other ? `, only pairs between the two sets` : ''}) in ${Math.round(performance.now() - started)} ms.`,
   )
   if (checked < candidates.length)
-    lines.push(`Stopped early after ${INTERFERENCE_MS / 1000} s; narrow it down with parts/with.`)
+    lines.push(`Stopped early after ${Math.round(budget / 1000)} s; narrow it down with parts/with.`)
   if (candidates.length >= MAX_INTERFERENCE_PAIRS)
     lines.push(`Only the first ${MAX_INTERFERENCE_PAIRS} candidate pairs were considered.`)
   lines.push(
@@ -880,47 +905,53 @@ const mmPerUnit = (model: ModelData) => ({ mm: 1, cm: 10, m: 1000, in: 25.4, unk
 // float in the model with nothing holding them.
 export function support(
   loaded: Loaded,
-  options: { gap?: number; joints?: RenderOptions['joints']; include_hidden?: boolean },
+  options: { gap?: number; joints?: RenderOptions['joints']; include_hidden?: boolean; budget_ms?: number },
 ) {
   const started = performance.now()
+  const budget = options.budget_ms ?? INTERFERENCE_MS
   const notes: string[] = []
   const { model, index } = loaded
   const unit = unitOf(model)
   assembled(loaded, options.joints, notes)
-  const gap = Math.max(0, options.gap ?? 0.2 / mmPerUnit(model))
+  const gap = Math.max(0, options.gap ?? 0.5 / mmPerUnit(model))
   const hiddenInFile = new Set(options.include_hidden ? [] : (model.hidden ?? []))
   const ids = model.parts.map((_, id) => id).filter((id) => !hiddenInFile.has(id))
   const boxes = model.parts.map((_, id) => worldBox(loaded, id).expandByScalar(gap / 2))
-  const parent = model.parts.map((_, id) => id)
+
+  // Big models can take longer than one call; progress is kept per model and settings so the next call resumes.
+  const settings = JSON.stringify([gap, options.joints ?? null, !!options.include_hidden])
+  let progress = supportProgress.get(loaded)
+  if (!progress || progress.settings !== settings) {
+    progress = { settings, parent: model.parts.map((_, id) => id), next: 0 }
+    supportProgress.set(loaded, progress)
+  }
+  const parent = progress.parent
   const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x])))
   const join = (a: number, b: number) => {
     parent[find(a)] = find(b)
   }
-
   const sorted = ids.slice().sort((a, b) => boxes[a].min.x - boxes[b].min.x)
-  let pairs = 0
-  let skipped = 0
   let timedOut = false
-  for (let i = 0; i < sorted.length && !timedOut; i++) {
+  for (let i = progress.next; i < sorted.length; i++) {
+    if (performance.now() - started > budget) {
+      progress.next = i
+      timedOut = true
+      break
+    }
     const a = sorted[i]
     for (let j = i + 1; j < sorted.length; j++) {
       const b = sorted[j]
       if (boxes[b].min.x > boxes[a].max.x) break
       if (!boxes[a].intersectsBox(boxes[b]) || find(a) === find(b)) continue
-      if (performance.now() - started > INTERFERENCE_MS) {
-        timedOut = true
-        break
-      }
-      pairs++
-      if (index.groups[a] === index.groups[b] && boxes[a].equals(boxes[b])) {
-        join(a, b)
-        continue
-      }
-      const result = closest(loaded, a, b)
-      if (result.distance <= gap) join(a, b)
-      else skipped++
+      if ((index.groups[a] === index.groups[b] && boxes[a].equals(boxes[b])) || touching(loaded, a, b, gap)) join(a, b)
     }
   }
+  if (timedOut)
+    return [
+      ...notes,
+      `Checked contact for ${progress.next} of ${sorted.length} parts before the time limit. Progress is kept: call check_support again with the same settings to continue.`,
+    ].join('\n')
+  progress.next = sorted.length
 
   const clusters = new Map<number, number[]>()
   for (const id of ids) clusters.set(find(id), [...(clusters.get(find(id)) ?? []), id])
@@ -932,14 +963,14 @@ export function support(
   const ranked = [...clusters.values()].sort((a, b) => weight(b) - weight(a))
   const main = ranked[0] ?? []
   const loose = ranked.slice(1)
-  const mainBox = main.reduce((box, id) => box.union(worldBox(loaded, id)), new THREE.Box3())
+  const exact = model.parts.map((_, id) => worldBox(loaded, id))
+  const mainBox = main.reduce((box, id) => box.union(exact[id]), new THREE.Box3())
 
   const name = (id: number) => `${id} ${label(loaded, id)} [${index.categories[id]}]`
   const lines = [...notes]
   lines.push(
     `Grouped ${ids.length} parts by contact (touching or within ${fixed(gap)} ${unit}) in ${Math.round(performance.now() - started)} ms: ${clusters.size} group${clusters.size === 1 ? '' : 's'}.`,
   )
-  if (timedOut) lines.push('Stopped early at the time limit; some groups may really be joined.')
   lines.push(
     `Main group: ${main.length} parts, ${dims(mainBox.getSize(new THREE.Vector3()).toArray(), unit)}.`,
     'Contact only means the shapes touch in the model; it does not show that a part is fastened.',
@@ -950,21 +981,26 @@ export function support(
   }
   lines.push('', `Groups that touch nothing in the main group (${loose.length}), biggest first:`)
   for (const members of loose.slice(0, 40)) {
-    const box = members.reduce((b, id) => b.union(worldBox(loaded, id)), new THREE.Box3())
+    const box = members.reduce((b, id) => b.union(exact[id]), new THREE.Box3())
     let nearest = Infinity
     let to = -1
     let from = -1
     const candidates = members
-      .flatMap((a) => main.map((b) => [a, b, boxGap(worldBox(loaded, a), worldBox(loaded, b))] as const))
+      .flatMap((a) => main.map((b) => [a, b, boxGap(exact[a], exact[b])] as const))
       .sort((x, y) => x[2] - y[2])
-      .slice(0, 8)
-    for (const [a, b] of candidates) {
+    let exactly = false
+    if (candidates.length) [from, to, nearest] = candidates[0]
+    // Exact distances are slow on dense meshes, so only for near misses and while there's time; otherwise the
+    // bounding-box gap, which is a lower bound.
+    for (const [a, b, boxDistance] of candidates.slice(0, 3)) {
+      if (boxDistance > 3 / mmPerUnit(model) || performance.now() - started > budget * 0.7) break
       const d = closest(loaded, a, b).distance
-      if (d < nearest) [nearest, to, from] = [d, b, a]
+      if (!exactly || d < nearest) [nearest, to, from] = [d, b, a]
+      exactly = true
     }
     const listed = members.slice(0, 6).map(name).join('; ')
     lines.push(
-      `- ${members.length} part${members.length === 1 ? '' : 's'} (${dims(box.getSize(new THREE.Vector3()).toArray(), unit)}): ${listed}${members.length > 6 ? `; … ${members.length - 6} more` : ''}${to >= 0 ? `. Nearest main-group part: ${name(to)}, ${fixed(nearest)} ${unit} from ${from}` : ''}.`,
+      `- ${members.length} part${members.length === 1 ? '' : 's'} (${dims(box.getSize(new THREE.Vector3()).toArray(), unit)}): ${listed}${members.length > 6 ? `; … ${members.length - 6} more` : ''}${to >= 0 ? `. Nearest main-group part: ${name(to)}, ${exactly ? '' : 'at least '}${fixed(nearest)} ${unit} from ${from}${exactly ? '' : ' (bounding boxes)'}` : ''}.`,
     )
   }
   if (loose.length > 40) lines.push(`… ${loose.length - 40} more groups`)
@@ -976,7 +1012,12 @@ const PORT =
 const PORT_RAYS = 5
 
 // Casts rays sideways out of each connector (and dev board with a USB port) to see whether a cable could reach it.
-export function ports(loaded: Loaded, options: { parts?: Selector; reach?: number; joints?: RenderOptions['joints'] }) {
+export function ports(
+  loaded: Loaded,
+  options: { parts?: Selector; reach?: number; joints?: RenderOptions['joints']; budget_ms?: number },
+) {
+  const started = performance.now()
+  const budget = options.budget_ms ?? INTERFERENCE_MS
   const notes: string[] = []
   const { model, index, scene } = loaded
   const unit = unitOf(model)
@@ -1028,7 +1069,13 @@ export function ports(loaded: Loaded, options: { parts?: Selector; reach?: numbe
     `Rays cast sideways from ${groups.size} connector${groups.size === 1 ? '' : 's'}, ${PORT_RAYS}×${PORT_RAYS} per side${options.reach ? `, up to ${fixed(reach)} ${unit}` : ''}. A side is open when most rays leave the whole model without hitting anything; a cable needs an open side in front of the plug end (for a dev board, the USB is on one of its short ends). Rays that hit a far wall inside the case count as blocked.`,
     '',
   )
+  let checked = 0
   for (const [key, members] of [...groups].slice(0, 30)) {
+    if (checked && performance.now() - started > budget) {
+      lines.push(`Stopped after ${checked} connectors at the time limit; pass parts to check the rest.`)
+      break
+    }
+    checked++
     const own = new Set(members)
     const box = members.reduce((b, id) => b.union(boxes[id]), new THREE.Box3())
     const size = box.getSize(new THREE.Vector3())
