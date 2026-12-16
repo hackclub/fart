@@ -515,3 +515,55 @@ function parity(
   if (differ.length) lines.push(`Different value or footprint: ${differ.slice(0, 40).join('; ')}.`)
   return lines
 }
+
+export interface SchematicPart {
+  reference: string
+  value: string
+  lib: string
+  sheet: string
+  datasheet: string | null
+  fields: Record<string, string>
+}
+
+// Every placed part in the repository's schematics with its fields, for finding datasheets.
+export async function schematicParts(opened: Opened) {
+  const sheets = opened.snapshot.files
+    .filter((f) => /\.kicad_sch$/i.test(f.path) && !/(^|\/)[^/]*(backups?|autosave|history)[^/]*\//i.test(f.path))
+    .slice(0, MAX_SHEETS)
+  const parts = new Map<string, SchematicPart>()
+  for (const sheet of sheets) {
+    let sch: Node | undefined
+    try {
+      sch = parseSexpr(await readText(opened, sheet.path)).find((n) => head(n) === 'kicad_sch')
+    } catch {
+      continue
+    }
+    if (!sch) continue
+    const libDatasheets = new Map<string, string>()
+    for (const symbol of children(child(sch, 'lib_symbols') ?? [], 'symbol')) {
+      const link = property(symbol, 'Datasheet')
+      if (link && link !== '~') libDatasheets.set(value(symbol) ?? '', link)
+    }
+    for (const symbol of children(sch, 'symbol')) {
+      const lib = value(child(symbol, 'lib_id')) ?? ''
+      let reference = property(symbol, 'Reference') ?? '?'
+      const instance = child(child(child(child(symbol, 'instances') ?? [], 'project') ?? [], 'path') ?? [], 'reference')
+      if (value(instance) && !value(instance)!.includes('?')) reference = value(instance)!
+      if (lib.startsWith('power:') || reference.startsWith('#') || parts.has(reference)) continue
+      const fields = Object.fromEntries(
+        children(symbol, 'property')
+          .map((p) => [value(p, 1) ?? '', (value(p, 2) ?? '').trim()])
+          .filter(([k, v]) => k && v && v !== '~'),
+      )
+      parts.set(reference, {
+        reference,
+        value: fields.Value ?? '',
+        lib,
+        sheet: sheet.path,
+        datasheet: fields.Datasheet ?? libDatasheets.get(lib) ?? null,
+        fields,
+      })
+    }
+  }
+  return { sheets: sheets.length, parts: [...parts.values()] }
+}

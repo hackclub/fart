@@ -166,6 +166,11 @@ export async function drawFile(opened: Opened, path: string, width: number, heig
   })
 }
 
+export async function withViewTab<T>(work: (tab: Tab) => Promise<T>) {
+  const tab = await view()
+  return tab.exclusive(() => work(tab))
+}
+
 export async function rasterize(svg: string, width: number, height: number, crop = false) {
   const tab = await view()
   return tab.exclusive(() => tab.call<string>('rasterize', { svg, width, height, background: '#ffffff', crop }))

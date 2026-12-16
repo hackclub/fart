@@ -1,6 +1,7 @@
 import { createRoot, type Root } from 'react-dom/client'
 import '../styles/app.css'
 import '../hurt/styles.css'
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import type { SnapshotData } from '../hurt/types'
 import { repoEndpoints, snapshotSource } from '../hurt/core/api'
 import { makeFile } from '../hurt/core/classify'
@@ -121,6 +122,59 @@ const api = {
 
   kindOf: (path: string) => makeFile(path, 1).kind,
 
+  async pdfInfo(hash: string) {
+    const doc = await pdfDoc(hash)
+    const meta = await doc.getMetadata().catch(() => null)
+    const title = (meta?.info as { Title?: string } | undefined)?.Title?.trim() || null
+    const outline: { title: string; page: number | null; depth: number }[] = []
+    const walk = async (items: Awaited<ReturnType<typeof doc.getOutline>>, depth: number) => {
+      for (const item of items ?? []) {
+        if (outline.length >= 200) return
+        let page: number | null = null
+        try {
+          const dest = typeof item.dest === 'string' ? await doc.getDestination(item.dest) : item.dest
+          if (dest?.[0]) page = (await doc.getPageIndex(dest[0] as never)) + 1
+        } catch {
+          page = null
+        }
+        outline.push({ title: item.title.replace(/\s+/g, ' ').trim(), page, depth })
+        if (depth < 2) await walk(item.items, depth + 1)
+      }
+    }
+    await walk((await doc.getOutline().catch(() => null)) ?? [], 0)
+    return { pages: doc.numPages, title, outline }
+  },
+
+  async pdfText(hash: string, pages: number[], budget: number) {
+    const started = performance.now()
+    const doc = await pdfDoc(hash)
+    const out: Record<number, string> = {}
+    for (const n of pages) {
+      if (Object.keys(out).length && performance.now() - started > budget) break
+      const page = await doc.getPage(n)
+      out[n] = pageText((await page.getTextContent()).items)
+      page.cleanup()
+    }
+    return out
+  },
+
+  async pdfImage(hash: string, n: number, width: number) {
+    const doc = await pdfDoc(hash)
+    const page = await doc.getPage(n)
+    const base = page.getViewport({ scale: 1 })
+    const scale = Math.min(width / base.width, 2400 / base.height, 4)
+    const viewport = page.getViewport({ scale })
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.round(viewport.width)
+    canvas.height = Math.round(viewport.height)
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    await page.render({ canvas, canvasContext: ctx, viewport }).promise
+    page.cleanup()
+    return canvas.toDataURL('image/jpeg', 0.85).slice('data:image/jpeg;base64,'.length)
+  },
+
   async rasterize(input: { svg: string; width: number; height: number; background?: string; crop?: boolean }) {
     const svg = input.crop ? cropped(input.svg) : input.svg
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
@@ -144,6 +198,64 @@ const api = {
       URL.revokeObjectURL(url)
     }
   },
+}
+
+// Datasheets the server downloaded, read with the same pdf.js as FART's PDF viewer; a few stay open.
+const pdfDocs = new Map<string, Promise<PDFDocumentProxy>>()
+
+function pdfDoc(hash: string) {
+  const open = pdfDocs.get(hash)
+  if (open) {
+    pdfDocs.delete(hash)
+    pdfDocs.set(hash, open)
+    return open
+  }
+  const loading = (async () => {
+    const { pdfjs, PdfData } = await import('../hurt/viewers/PdfViewer')
+    const lib = await pdfjs()
+    const response = await fetch(`/agent-datasheet/${hash}.pdf`)
+    if (!response.ok) throw new Error('The datasheet is no longer on the server.')
+    const data = new Uint8Array(await response.arrayBuffer())
+    return lib.getDocument({ data, cMapPacked: true, BinaryDataFactory: PdfData }).promise
+  })()
+  pdfDocs.set(hash, loading)
+  loading.catch(() => pdfDocs.delete(hash))
+  for (const [key, doc] of pdfDocs) {
+    if (pdfDocs.size <= 3) break
+    pdfDocs.delete(key)
+    void doc.then((d) => d.loadingTask.destroy()).catch(() => undefined)
+  }
+  return loading
+}
+
+// Lines in reading order: a new line when the baseline moves, a space where words sit apart.
+function pageText(items: Awaited<ReturnType<PDFPageProxy['getTextContent']>>['items']) {
+  let out = ''
+  let lastY: number | null = null
+  let lastEnd: number | null = null
+  for (const item of items) {
+    if (!('str' in item)) continue
+    const x = item.transform[4]
+    const y = item.transform[5]
+    const size = Math.hypot(item.transform[2], item.transform[3]) || 10
+    if (lastY !== null && Math.abs(y - lastY) > size * 0.5) out += '\n'
+    else if (lastEnd !== null && x - lastEnd > size * 0.15 && !/\s$/.test(out) && !/^\s/.test(item.str)) out += ' '
+    out += item.str
+    if (item.hasEOL) {
+      out += '\n'
+      lastY = null
+      lastEnd = null
+    } else if (item.str) {
+      lastY = y
+      lastEnd = x + item.width
+    }
+  }
+  return out
+    .replace(/(?:\. ?){5,}/g, ' … ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ ?\n ?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
 }
 
 // Trims an SVG's viewBox to what is drawn, so a small schematic on a big sheet fills the picture.

@@ -9,6 +9,7 @@ import * as checks from './checks.ts'
 import { RateLimit } from './rateLimit.ts'
 import * as agent from './agent/mcp.ts'
 import { available as agentAvailable } from './agent/browser.ts'
+import { datasheetFile } from './agent/datasheets.ts'
 
 const PORT = Number(process.env.PORT ?? 3000)
 const DIST = resolve(import.meta.dirname, '../dist')
@@ -84,6 +85,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (url.pathname === '/mcp') return mcp(req, res)
   if (url.pathname.startsWith('/api/')) return api(req, res, url)
   if (url.pathname === '/agent.html' && !internal(req)) return text(res, 404, 'Not found')
+  if (url.pathname.startsWith('/agent-datasheet/')) return datasheet(req, res, url)
   if (req.method !== 'GET' && req.method !== 'HEAD') return text(res, 405, 'Method not allowed')
   return serveStatic(req, res, url)
 }
@@ -282,6 +284,16 @@ async function mcp(req: IncomingMessage, res: ServerResponse) {
     return res.end()
   }
   json(res, 200, reply)
+}
+
+// Datasheets the agent tools downloaded, for the agent page's pdf.js; only on the loopback port.
+async function datasheet(req: IncomingMessage, res: ServerResponse, url: URL) {
+  const file = internal(req)
+    ? datasheetFile(url.pathname.slice('/agent-datasheet/'.length).replace(/\.pdf$/, ''))
+    : null
+  if (!file || !existsSync(file)) return text(res, 404, 'Not found')
+  res.writeHead(200, { 'Content-Type': 'application/pdf', 'Cache-Control': 'no-store' })
+  createReadStream(file).pipe(res)
 }
 
 function internal(req: IncomingMessage) {

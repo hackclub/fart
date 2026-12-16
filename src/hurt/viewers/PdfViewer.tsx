@@ -19,7 +19,7 @@ const PDF_DATA = Object.fromEntries(
   ).map(([path, load]) => [path.split('/').pop()!, load]),
 )
 
-class PdfData {
+export class PdfData {
   async fetch({ filename }: { kind: string; filename: string }) {
     const load = PDF_DATA[filename]
     if (!load) throw new Error(`pdf.js asked for ${filename}, which is not bundled.`)
@@ -29,7 +29,7 @@ class PdfData {
   }
 }
 
-async function pdfjs() {
+export async function pdfjs() {
   const lib = await import('pdfjs-dist')
   if (!lib.GlobalWorkerOptions.workerPort) {
     const { default: workerUrl } = await import('pdfjs-dist/build/pdf.worker.min.mjs?url')

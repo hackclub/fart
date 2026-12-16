@@ -38,16 +38,17 @@ Server-side conversion needs `step2glb`: build it with `sh vendor/step2glb/build
 
 `POST /mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server (Streamable HTTP, JSON replies, no sessions) that lets AI agents review hardware repositories with FART's readers. It needs a bearer token from `AGENT_TOKENS` or `CONVERT_TOKENS`.
 
-| Tool | What it does |
-| --- | --- |
-| `repo_overview`, `list_files`, `read_file` | Files grouped the way a reviewer reads them, empty files and LFS pointers flagged, text with line numbers |
-| `view_file` | A screenshot of any file in FART's own viewer (images, PDFs, EasyEDA/Altium/EAGLE/Fritzing/LibrePCB, gerbers, iBOMs, DXF, Office, archives) |
-| `model_info` | A 3D model's units, size, assembly tree, joints and parts table, with each part's id and a guessed category (board, electronics, hardware, mechanical) |
-| `render_model` | Rendered views with camera, projection, isolate/hide/highlight, x-ray, section cuts, explode, joint positions, id labels, category colours and annotations |
-| `measure_model`, `check_interference` | Clearances and closest points between parts; crossing parts with estimated overlap volume, contacts and duplicates |
-| `check_support`, `check_ports` | Parts or sub-assemblies touching nothing (floating, unmounted); whether a cable can reach each connector or dev board, by rays cast out of it |
-| `pcb_info`, `render_pcb`, `kicad_checks` | KiCad summaries (outline, layers, footprints, connectors' distance from the board edge, routing, nets, schematic BOM, schematic/board parity), pictures drawn by KiCad, DRC (zones refilled first) and ERC |
-| `list_commits`, `compare_commits` | History and what changed between two commits |
+| Tool                                       | What it does                                                                                                                                                                                                        |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `repo_overview`, `list_files`, `read_file` | Files grouped the way a reviewer reads them, empty files and LFS pointers flagged, text with line numbers                                                                                                           |
+| `view_file`                                | A screenshot of any file in FART's own viewer (images, PDFs, EasyEDA/Altium/EAGLE/Fritzing/LibrePCB, gerbers, iBOMs, DXF, Office, archives)                                                                         |
+| `model_info`                               | A 3D model's units, size, assembly tree, joints and parts table, with each part's id and a guessed category (board, electronics, hardware, mechanical)                                                              |
+| `render_model`                             | Rendered views with camera, projection, isolate/hide/highlight, x-ray, section cuts, explode, joint positions, id labels, category colours and annotations                                                          |
+| `measure_model`, `check_interference`      | Clearances and closest points between parts; crossing parts with estimated overlap volume, contacts and duplicates                                                                                                  |
+| `check_support`, `check_ports`             | Parts or sub-assemblies touching nothing (floating, unmounted); whether a cable can reach each connector or dev board, by rays cast out of it                                                                       |
+| `pcb_info`, `render_pcb`, `kicad_checks`   | KiCad summaries (outline, layers, footprints, connectors' distance from the board edge, routing, nets, schematic BOM, schematic/board parity), pictures drawn by KiCad, DRC (zones refilled first) and ERC          |
+| `datasheet`                                | A part's datasheet, found from the schematic's Datasheet or LCSC fields (or a link, LCSC number or PDF in the repo) and fetched from public hosts only: bookmarks, search across every page, page text and pictures |
+| `list_commits`, `compare_commits`          | History and what changed between two commits                                                                                                                                                                        |
 
 Every tool takes `repo` and an optional `ref` (commit, branch or tag), so a review can pin one commit.
 
