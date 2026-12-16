@@ -12,8 +12,8 @@ const MAX_SIDE = 2000
 const MAX_LABELS = 40
 const MAX_MEASURE_PAIRS = 2500
 const MAX_INTERFERENCE_PAIRS = 40_000
-// Under the ~60 s ingress timeout Fabricate reaches FART through.
-const INTERFERENCE_MS = 30_000
+// Under the 50 s ingress timeout Fabricate reaches FART through.
+const INTERFERENCE_MS = 25_000
 const OVERLAP_SAMPLES = 3000
 const OVERLAP_PAIRS = 30
 const LABEL_FONT = '600 13px ui-sans-serif, system-ui, sans-serif'

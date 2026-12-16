@@ -5,8 +5,8 @@ import type { Opened } from './repo.ts'
 // The view tab draws any file with FART's own viewer and rasterises SVGs.
 
 const MODEL_TABS = Number(process.env.AGENT_MODEL_TABS ?? 2)
-// Callers reach FART through an ingress that drops requests after about a minute, so no call waits longer than this.
-export const WAIT_MS = Number(process.env.AGENT_WAIT_SECONDS ?? 40) * 1000
+// Callers reach FART through an ingress that drops requests after 50 s (HAProxy's default), so no call waits longer than this.
+export const WAIT_MS = Number(process.env.AGENT_WAIT_SECONDS ?? 25) * 1000
 const VIEW_SETTLE_MS = 1200
 
 interface ModelStatus {

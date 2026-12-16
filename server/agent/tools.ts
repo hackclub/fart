@@ -701,7 +701,7 @@ function summarizeChecks(report: unknown) {
 
 // The time a model tool may still spend computing once its model is open, so the whole call stays under the ingress
 // timeout even after waiting for the model or for another call on the same tab.
-const CALL_MS = WAIT_MS + 8000
+const CALL_MS = WAIT_MS + 7000
 const MIN_BUDGET_MS = 5000
 // A render of a big model under load can take this long; no new view starts with less time left.
 const RENDER_RESERVE_MS = 15_000
