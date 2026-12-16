@@ -943,8 +943,15 @@ export function support(
       const b = sorted[j]
       if (boxes[b].min.x > boxes[a].max.x) break
       if (!boxes[a].intersectsBox(boxes[b]) || find(a) === find(b)) continue
+      // Checked per pair too: one big part can meet hundreds of others. Joins are kept, so redoing this part is quick.
+      if (performance.now() - started > budget) {
+        progress.next = i
+        timedOut = true
+        break
+      }
       if ((index.groups[a] === index.groups[b] && boxes[a].equals(boxes[b])) || touching(loaded, a, b, gap)) join(a, b)
     }
+    if (timedOut) break
   }
   if (timedOut)
     return [

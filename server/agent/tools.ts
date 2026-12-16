@@ -712,7 +712,12 @@ async function withModel(args: Args, work: (tab: Tab, key: string, budget: numbe
   const opened = await openAt(args.repo, args.ref)
   const entry = fileAt(opened, args.path)
   return useModel(opened, entry.path, (ready) =>
-    ready.tab.exclusive(() => work(ready.tab, ready.key, Math.max(MIN_BUDGET_MS, CALL_MS - (Date.now() - started)))),
+    ready.tab.exclusive(async () => {
+      const left = CALL_MS - (Date.now() - started)
+      // Other calls on the same model ran first and used up the time.
+      if (left < MIN_BUDGET_MS) return 'The model was busy with your other calls. Call this tool again.'
+      return work(ready.tab, ready.key, left)
+    }),
   )
 }
 
