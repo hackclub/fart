@@ -123,7 +123,19 @@ export function summary(
     )
     model.joints.forEach((joint, i) => lines.push(`- ${jointLine(model, joint, i)}`))
   }
-  if (model.timeline) lines.push('', `Design history: ${model.timeline.steps.length} timeline steps.`)
+  if (model.timeline) {
+    const tally = new Map<string, number>()
+    model.timeline.kinds.forEach((kind) => tally.set(kind, (tally.get(kind) ?? 0) + 1))
+    const kinds = [...tally].sort((a, b) => b[1] - a[1]).map(([kind, n]) => `${kind} ${n}`)
+    lines.push(
+      '',
+      `Design history: ${model.timeline.steps.length} timeline steps${kinds.length ? ` (${kinds.join(', ')})` : ''}.`,
+    )
+  } else if (/\.f3[dz]$/i.test(file.path))
+    lines.push(
+      '',
+      "Design history: none found (no timeline with more than one step). The bodies may be direct-modelled or imported, or FART may not have read this design's history.",
+    )
 
   lines.push('', 'Assembly tree:')
   lines.push(...treeLines(model, index))
