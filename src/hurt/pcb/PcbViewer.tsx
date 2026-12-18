@@ -12,7 +12,7 @@ function boardMeta(design: Design) {
   const size = Number.isFinite(b.minX) ? `${(b.maxX - b.minX).toFixed(1)} × ${(b.maxY - b.minY).toFixed(1)} mm` : ''
   return [
     copper ? `${copper} copper ${copper === 1 ? 'layer' : 'layers'}` : '',
-    board.parts.length ? `${board.parts.length} parts` : '',
+    board.parts.length ? `${board.parts.length} ${board.parts.length === 1 ? 'part' : 'parts'}` : '',
     size,
   ]
     .filter(Boolean)
@@ -23,7 +23,7 @@ function sheetMeta(design: Design) {
   const sheets = design.schematic?.sheets ?? []
   if (!sheets.length) return ''
   const symbols = sheets.reduce((n, s) => n + s.symbols.length, 0)
-  return `${sheets.length} ${sheets.length === 1 ? 'sheet' : 'sheets'} · ${symbols} symbols`
+  return `${sheets.length} ${sheets.length === 1 ? 'sheet' : 'sheets'} · ${symbols} ${symbols === 1 ? 'symbol' : 'symbols'}`
 }
 
 export interface DesignMarkers {

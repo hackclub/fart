@@ -17,10 +17,11 @@ import {
   type Shape,
 } from '../../pcb/model'
 import { LayerTable } from '../../pcb/formats/layers'
+import { areaPieces } from '../../pcb/formats/planes'
 import { flattenPath } from '../../pcb/formats/svgpath'
 import { SCHEMATIC_COLORS } from '../../pcb/palette'
 import { parseXml, type XNode } from '../eagle/xml'
-import type { FzItem, FzScene, Matrix } from './fritzing'
+import type { FzItem, FzScene, FzWire, Matrix } from './fritzing'
 
 // A Fritzing sketch's PCB and schematic views read into the shared model from the parts' own SVG drawings: each
 // drawing's elements, through every transform down to them, become shapes in millimetres. The scene is laid out at
@@ -54,6 +55,10 @@ const BOARD_LAYERS: Record<string, string> = {
   silkscreen1: 'F.SilkS',
   silkscreen0: 'B.SilkS',
   board: 'Edge.Cuts',
+  // Copper fills, which Fritzing saves with the sketch.
+  groundplane: 'B.Cu',
+  groundplane0: 'B.Cu',
+  groundplane1: 'F.Cu',
 }
 const FLIPPED: Record<string, string> = {
   copper0: 'copper1',
@@ -323,8 +328,63 @@ function rings(polylines: { pts: number[] }[]): Shape | null {
   return usable.length ? { t: 'poly', rings: usable.map(mm) } : null
 }
 
+// A part's label, one stroke-font line per thing it shows, from its top left corner down. Fritzing sizes labels in
+// points of a font whose capitals are about 0.7 of its size.
+function titleText(item: FzItem, upright = false) {
+  const t = item.title
+  if (!t) return []
+  const m = multiply([1, 0, 0, 1, t.x, t.y], t.matrix)
+  const em = (t.size / 72) * 90
+  const mirror = m[0] * m[3] - m[1] * m[2] < 0
+  const angle = (-Math.atan2(m[1], m[0]) * 180) / Math.PI
+  const size = em * scaleOf(m) * MM_PER_PX * TEXT_SCALE
+  if (!(size > 0)) return []
+  return t.lines.flatMap((line, i) => {
+    const [x, y] = apply(m, 0, em * (0.25 + 1.2 * i))
+    return strokeText(line, x * MM_PER_PX, y * MM_PER_PX, {
+      size,
+      thickness: size / 7,
+      ...(upright
+        ? readable(angle, 'left', 'top', mirror)
+        : { angle: mirror ? -angle : angle, h: 'left' as const, v: 'top' as const, mirror }),
+    }).map((pts) => ({ pts, w: size / 7 }))
+  })
+}
+
+// A wire's centre line in scene pixels, a curved one in short straight steps.
+function wirePoints(w: FzWire) {
+  if (!w.curve) return [w.x1, w.y1, w.x2, w.y2]
+  const [ax, ay, bx, by] = w.curve
+  const pts: number[] = []
+  for (let i = 0; i <= 24; i++) {
+    const t = i / 24
+    const u = 1 - t
+    pts.push(
+      u * u * u * w.x1 + 3 * u * u * t * ax + 3 * u * t * t * bx + t * t * t * w.x2,
+      u * u * u * w.y1 + 3 * u * u * t * ay + 3 * u * t * t * by + t * t * t * w.y2,
+    )
+  }
+  return pts
+}
+
 // Text in the scene's frame: its size, turn and mirroring come from the transform down to it.
-function textLines(d: Drawn, scale = TEXT_SCALE) {
+type HAlign = 'left' | 'center' | 'right'
+type VAlign = 'top' | 'center' | 'bottom'
+
+// Schematic text kept readable as KiCad keeps it: a flipped symbol's text isn't mirrored but set on the side of its
+// baseline that the mirrored text covered, and text that would read upside down is turned round.
+function readable(angle: number, h: HAlign, v: VAlign, mirror: boolean) {
+  let a = (((angle % 360) + 540) % 360) - 180
+  if (mirror) v = v === 'bottom' ? 'top' : v === 'top' ? 'bottom' : v
+  if (a > 90 || a <= -90) {
+    a += 180
+    h = h === 'left' ? 'right' : h === 'right' ? 'left' : h
+    v = v === 'bottom' ? 'top' : v === 'top' ? 'bottom' : v
+  }
+  return { angle: a, h, v, mirror: false }
+}
+
+function textLines(d: Drawn, scale = TEXT_SCALE, upright = false) {
   const t = d.text!
   const [x, y] = apply(d.matrix, t.x, t.y)
   const m = d.matrix
@@ -332,7 +392,13 @@ function textLines(d: Drawn, scale = TEXT_SCALE) {
   const angle = (-Math.atan2(m[1], m[0]) * 180) / Math.PI
   const size = t.size * scaleOf(m) * MM_PER_PX * scale
   if (!(size > 0)) return []
-  const h = d.style.anchor === 'middle' ? 'center' : d.style.anchor === 'end' ? 'right' : 'left'
+  const h: HAlign = d.style.anchor === 'middle' ? 'center' : d.style.anchor === 'end' ? 'right' : 'left'
+  if (upright)
+    return strokeText(t.value, x * MM_PER_PX, y * MM_PER_PX, {
+      size,
+      thickness: size / 7,
+      ...readable(angle, h, 'bottom', mirror),
+    }).map((pts) => ({ pts, w: size / 7 }))
   return strokeText(t.value, x * MM_PER_PX, y * MM_PER_PX, {
     size,
     thickness: size / 7,
@@ -429,8 +495,11 @@ function readBoard(scene: FzScene, title: string): Board {
     }
     if (item.kind !== 'image' || !item.svg) continue
     const allowed = new Set(item.layers?.length ? item.layers : Object.keys(BOARD_LAYERS))
+    const copperFill = Boolean(item.layer?.startsWith('groundplane'))
     // A part flipped to the bottom keeps its top layers' ids but sits on copper0.
-    const flipped = item.layer === 'copper0' && allowed.has('copper1') && !allowed.has('copper0')
+    const flipped =
+      !copperFill &&
+      (Boolean(item.bottom) || (item.layer === 'copper0' && allowed.has('copper1') && !allowed.has('copper0')))
     const index = parts.length
     const firstItem = items.length
     const firstHole = holes.length
@@ -449,7 +518,7 @@ function readBoard(scene: FzScene, title: string): Board {
         ),
       ]
       if (!layers.length) continue
-      const tags: Partial<Item> = { part: index }
+      const tags: Partial<Item> = copperFill ? {} : { part: index }
       if (d.connector) tags.pad = padName(item, d.connector)
       if (d.text) {
         for (const { pts, w } of textLines(d))
@@ -496,13 +565,21 @@ function readBoard(scene: FzScene, title: string): Board {
           }
           continue
         }
-        const kind: ItemKind = copper ? (d.connector ? 'pad' : 'graphic') : 'graphic'
-        if (d.filled) add(layer, kind, rings(d.polylines), tags)
+        const fill = d.layers.some((l) => l.startsWith('groundplane'))
+        const kind: ItemKind = fill ? 'zone' : copper ? (d.connector ? 'pad' : 'graphic') : 'graphic'
+        if (d.filled && copper) {
+          // Each separate piece of copper on its own, so pieces that don't touch aren't joined.
+          const shape = rings(d.polylines)
+          if (shape?.t === 'poly')
+            for (const piece of areaPieces(shape.rings)) add(layer, kind, { t: 'poly', rings: piece }, tags)
+        } else if (d.filled) add(layer, kind, rings(d.polylines), tags)
         if (d.stroked)
           for (const p of d.polylines) add(layer, kind, { t: 'line', pts: mm(p.pts), w: d.width * MM_PER_PX }, tags)
       }
     }
-    if (items.length === firstItem && holes.length === firstHole) continue
+    if (copperFill || (items.length === firstItem && holes.length === firstHole)) continue
+    for (const { pts, w } of titleText(item))
+      add(flipped ? 'B.SilkS' : 'F.SilkS', 'text', { t: 'line', pts, w }, { part: index })
     const bbox = emptyBounds()
     for (let i = firstItem; i < items.length; i++) shapeBounds(items[i].shape, bbox)
     for (let i = firstHole; i < holes.length; i++) grow(bbox, holes[i].x, holes[i].y, holes[i].r)
@@ -525,7 +602,7 @@ function readBoard(scene: FzScene, title: string): Board {
     if (!layer) continue
     add(layer, 'track', {
       t: 'line',
-      pts: mm([w.x1, w.y1, w.x2, w.y2]),
+      pts: mm(wirePoints(w)),
       w: w.width * MM_PER_PX,
     })
   }
@@ -611,7 +688,7 @@ function readSchematic(scene: FzScene, title: string): Schematic {
         if (/terminal/i.test(d.node.attrs.id ?? '') || /terminal/i.test(d.node.attrs.class ?? '')) continue
         const pin = Boolean(d.connector) || /pin/i.test(d.node.attrs.class ?? '')
         if (d.text) {
-          for (const { pts, w } of textLines(d))
+          for (const { pts, w } of textLines(d, TEXT_SCALE, true))
             add({ t: 'line', pts, w }, pin ? SCHEMATIC_COLORS.pinNumber : SCHEMATIC_COLORS.reference, 'text')
           continue
         }
@@ -631,6 +708,7 @@ function readSchematic(scene: FzScene, title: string): Schematic {
           for (const p of d.polylines)
             add({ t: 'line', pts: mm(p.pts), w: Math.max(0.05, d.width * MM_PER_PX) }, color, pin ? 'pin' : 'symbol')
       }
+      for (const { pts, w } of titleText(item, true)) add({ t: 'line', pts, w }, SCHEMATIC_COLORS.reference, 'text')
     } else continue
     for (let i = first; i < shapes.length; i++) shapeBounds(shapes[i].shape, symbol.bbox)
     if (!hasArea(symbol.bbox)) itemCorners(item, symbol.bbox)
@@ -638,7 +716,7 @@ function readSchematic(scene: FzScene, title: string): Schematic {
   }
   for (const w of scene.wires)
     shapes.push({
-      shape: { t: 'line', pts: mm([w.x1, w.y1, w.x2, w.y2]), w: Math.min(0.4, Math.max(0.15, w.width * MM_PER_PX)) },
+      shape: { t: 'line', pts: mm(wirePoints(w)), w: Math.min(0.4, Math.max(0.15, w.width * MM_PER_PX)) },
       color: SCHEMATIC_COLORS.wire,
       role: 'wire',
     })

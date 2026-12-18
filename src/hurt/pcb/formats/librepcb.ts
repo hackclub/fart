@@ -21,6 +21,7 @@ import {
 } from '../model'
 import { SCHEMATIC_COLORS } from '../palette'
 import { LayerTable } from './layers'
+import { fillPlanes, type PadSpokes, type PlaneSpec } from './planes'
 
 // LibrePCB keeps y pointing up and turns counter-clockwise; everything is worked out in its own axes and y is flipped
 // as shapes go into the model. Its texts use the same stroke font as KiCad, so KiCad's font draws them.
@@ -384,6 +385,11 @@ class BoardBuilder {
   holes: Hole[] = []
   parts: Part[] = []
   notes: string[] = []
+  // What plane filling needs beyond the items: the board's closed outlines, its keepout zones and pad centres.
+  outlines: Float64Array[] = []
+  cutouts: Float64Array[] = []
+  keepouts: { layer: string; ring: Float64Array }[] = []
+  spokes = new Map<number, PadSpokes>()
   copper: string[]
   silkTop: Set<string>
   silkBottom: Set<string>
@@ -434,6 +440,8 @@ class BoardBuilder {
     const w = number(node, 'width')
     const placed = place(m, pts)
     const kind: ItemKind = layer.endsWith('.Cu') && !tags.part ? 'zone' : 'graphic'
+    if (isClosed(pts) && (id === 'brd_outlines' || id === 'brd_cutouts'))
+      (id === 'brd_outlines' ? this.outlines : this.cutouts).push(placed)
     if (flag(node, 'fill') && isClosed(pts)) {
       this.add(layer, id!, kind, { t: 'poly', rings: [placed] }, tags)
       if (w > 0) this.add(layer, id!, kind, { t: 'line', pts: placed, w }, tags)
@@ -471,6 +479,19 @@ class BoardBuilder {
     })
     const w = number(node, 'stroke_width', height / 8)
     for (const pts of lines) this.add(layer, id!, 'text', { t: 'line', pts, w }, tags)
+  }
+
+  // A keepout zone that keeps planes out of the copper layers it names.
+  zone(node: SNode, m: Matrix, flipped = false) {
+    if (value(node, 'no_planes') !== 'true') return
+    const vertices = children(node, 'vertex')
+    if (vertices.length < 3) return
+    const ring = place(m, vertexPath(vertices))
+    const layers: string[] = []
+    if (value(node, 'top') === 'true') layers.push(flipped ? 'B.Cu' : 'F.Cu')
+    if (value(node, 'inner') === 'true') layers.push(...this.copper.slice(1, -1))
+    if (value(node, 'bottom') === 'true') layers.push(flipped ? 'F.Cu' : 'B.Cu')
+    for (const layer of layers) this.keepouts.push({ layer, ring })
   }
 
   // Unplated holes; a hole with more than one vertex is a slot, one hole per straight run.
@@ -526,7 +547,17 @@ class BoardBuilder {
     const copper = outline(0)
     if (copper.length >= 6) {
       const ring = place(local, copper)
-      for (const layer of tht ? this.copper : [`${sides[0]}.Cu`])
+      const [cx, cy] = apply(local, 0, 0)
+      // LibrePCB turns a round pad's spokes 45° so pads in a row can have more of them.
+      const round = shapeName === 'round' || (shapeName === 'roundrect' && w === h && number(node, 'radius') >= 1)
+      const spokes: PadSpokes = {
+        x: cx,
+        y: -cy,
+        angle: Math.atan2(-local[1], local[0]) + (round ? Math.PI / 4 : 0),
+        clearance: number(node, 'clearance'),
+      }
+      for (const layer of tht ? this.copper : [`${sides[0]}.Cu`]) {
+        this.spokes.set(this.items.length, spokes)
         this.add(
           layer,
           layer === 'F.Cu' ? 'top_cu' : layer === 'B.Cu' ? 'bot_cu' : layer,
@@ -534,6 +565,7 @@ class BoardBuilder {
           { t: 'poly', rings: [ring] },
           tags,
         )
+      }
       const maskValue = value(node, 'stop_mask') ?? 'auto'
       if (maskValue !== 'off') {
         const offset = Number.isFinite(Number(maskValue))
@@ -663,6 +695,7 @@ function readBoard(
       else if (node.name === 'polygon') b.polygon(node, m, swap(value(node, 'layer')), tags)
       else if (node.name === 'circle') b.circle(node, m, swap(value(node, 'layer')), tags)
       else if (node.name === 'hole') b.hole(node, m, false, { part: index })
+      else if (node.name === 'zone') b.zone(node, m, flipped)
     }
     const lookup = chain(part?.lookup ?? {}, boardLookup)
     const texts = children(device, 'stroke_text')
@@ -732,35 +765,91 @@ function readBoard(
     }
   }
 
-  let planes = 0
+  const rules = child(board, 'design_rule_check')
+  const planes: { node: SNode; spec: PlaneSpec }[] = []
   for (const node of board.children) {
     if (node.name === 'polygon') b.polygon(node, IDENTITY, value(node, 'layer'))
     else if (node.name === 'circle') b.circle(node, IDENTITY, value(node, 'layer'))
     else if (node.name === 'stroke_text') b.text(node, boardLookup)
     else if (node.name === 'hole') b.hole(node, IDENTITY, false)
+    else if (node.name === 'zone') b.zone(node, IDENTITY)
     else if (node.name === 'plane') {
       const layer = b.layerName(value(node, 'layer'))
       const vertices = children(node, 'vertex')
-      if (!layer || vertices.length < 2) continue
+      if (!layer?.endsWith('.Cu') || vertices.length < 3) continue
       const pts = vertexPath(vertices)
       if (!isClosed(pts)) pts.push(pts[0], pts[1])
       const netId = value(node, 'net')
       const net = netId ? netIndex.get(netId) : undefined
-      // Drawn on a layer of their own: an outline on the copper layer would join whatever it crosses.
-      b.add(
-        `${layer} planes`,
-        `${value(node, 'layer')} plane outlines`,
-        'graphic',
-        { t: 'line', pts: place(IDENTITY, pts), w: 0.1 },
-        net === undefined ? {} : { net },
-      )
-      planes++
+      // Planes saved before LibrePCB 2 have one clearance for copper, the board edge and holes.
+      const clearance = number(node, 'min_copper_clearance', number(node, 'min_clearance', 0.3))
+      const optional = (name: string, fallback: number) => {
+        const v = number(node, name, fallback)
+        return v > 0 ? v : null
+      }
+      const minWidth = number(node, 'min_width', number(rules, 'min_copper_width', 0.2))
+      const style = value(node, 'connect_style')
+      planes.push({
+        node,
+        spec: {
+          layer: b.table.get(layer, value(node, 'layer')),
+          ...(net === undefined ? {} : { net }),
+          outline: place(IDENTITY, pts),
+          priority: number(node, 'priority'),
+          key: node.args[0] ?? '',
+          minWidth,
+          clearance,
+          boardClearance: optional('min_board_clearance', clearance),
+          npthClearance: optional('min_npth_clearance', clearance),
+          connect: style === 'thermal' || style === 'none' ? style : 'solid',
+          thermalGap: number(node, 'thermal_gap', clearance),
+          spokeWidth: number(node, 'thermal_spoke', minWidth),
+          keepIslands: (value(node, 'keep_islands') ?? value(node, 'keep_orphans')) === 'true',
+        },
+      })
     }
   }
-  if (planes)
-    b.notes.push(
-      `${plural(planes, 'copper plane is', 'copper planes are')} drawn as outlines on their own layers: LibrePCB fills planes when a board is opened and doesn't save the filled copper.`,
+  if (planes.length) {
+    const keepouts = b.keepouts.filter((k) => b.table.has(k.layer))
+    const fills = fillPlanes(
+      {
+        items: b.items,
+        holes: b.holes,
+        outlines: b.outlines,
+        cutouts: b.cutouts,
+        keepouts: keepouts.map((k) => ({ layer: b.table.get(k.layer), ring: k.ring })),
+        spokes: b.spokes,
+      },
+      planes.map((p) => p.spec),
     )
+    let failed = 0
+    planes.forEach(({ node, spec }, i) => {
+      const tags = spec.net === undefined ? {} : { net: spec.net }
+      const shapes = fills[i]
+      if (shapes) {
+        for (const shape of shapes) b.items.push({ layer: spec.layer, kind: 'zone', shape, ...tags })
+        return
+      }
+      // Drawn on a layer of their own: an outline on the copper layer would join whatever it crosses.
+      const name = b.table.layers[spec.layer].name
+      b.add(
+        `${name} planes`,
+        `${value(node, 'layer')} plane outlines`,
+        'graphic',
+        {
+          t: 'line',
+          pts: spec.outline,
+          w: 0.1,
+        },
+        tags,
+      )
+      failed++
+    })
+    if (failed)
+      b.notes.push(
+        `${plural(failed, 'copper plane', 'copper planes')} couldn't be filled and ${failed === 1 ? 'is' : 'are'} drawn as outlines on ${failed === 1 ? 'its' : 'their'} own layer.`,
+      )
+  }
   return b.build(boardName)
 }
 

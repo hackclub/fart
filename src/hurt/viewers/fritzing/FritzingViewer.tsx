@@ -7,6 +7,9 @@ import PanZoom, { type PanZoomHandle } from '../../ui/PanZoom'
 import PcbViewer from '../../pcb/PcbViewer'
 import { readDesign } from '../../pcb/load'
 import PartsTable from '../altium/PartsTable'
+
+// Bumped when the reader changes what it makes of a sketch, so designs cached by an older one are read again.
+const READER = 2
 import { loadFritzing, type FzItem, type FzResult, type FzScene } from './fritzing'
 
 type Tab = 'breadboard' | 'board' | 'schematic' | 'parts'
@@ -27,7 +30,7 @@ export default function FritzingViewer({ file, source }: ViewerProps) {
         pcb || schematic
           ? await readDesign(
               'fritzing',
-              `${source.id}|${file.path}`,
+              `${READER}|${source.id}|${file.path}`,
               async () => [{ name: 'scenes.json', text: JSON.stringify({ pcb, schematic }) }],
               { title: file.name, signal, onProgress: (message) => progress(null, message) },
             )
@@ -163,12 +166,10 @@ function Breadboard({ scene }: { scene: FzScene }) {
               </g>
             ))}
             {scene.wires.map((w, i) => (
-              <line
+              <path
                 key={i}
-                x1={w.x1}
-                y1={w.y1}
-                x2={w.x2}
-                y2={w.y2}
+                d={`M${w.x1} ${w.y1}${w.curve ? `C${w.curve.join(' ')} ` : 'L'}${w.x2} ${w.y2}`}
+                fill="none"
                 stroke={w.color}
                 strokeWidth={w.width}
                 strokeLinecap="round"

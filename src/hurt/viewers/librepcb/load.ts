@@ -1,6 +1,9 @@
 import type { FileSource, HurtFile } from '../../types'
 import { archiveSource } from '../../core/source'
 import { readDesign, type DesignFile } from '../../pcb/load'
+
+// Bumped when the reader changes what it makes of a file, so designs cached by an older one are read again.
+const READER = 2
 import type { Design } from '../../pcb/model'
 
 export interface LibrePcbOpened {
@@ -75,12 +78,17 @@ async function openProject(
   const board =
     (options.board && boards.includes(options.board) ? options.board : null) ??
     (entry && boards.includes(entry) ? entry : (boards[0] ?? null))
-  const design = await readDesign('librepcb', `${key}|${board ?? ''}`, () => readProject(source, root, options), {
-    title: root.replace(/\/$/, '').split('/').pop() || 'LibrePCB project',
-    signal: options.signal,
-    onProgress: (message) => options.onProgress?.(null, message),
-    params: board ? { board } : {},
-  })
+  const design = await readDesign(
+    'librepcb',
+    `${READER}|${key}|${board ?? ''}`,
+    () => readProject(source, root, options),
+    {
+      title: root.replace(/\/$/, '').split('/').pop() || 'LibrePCB project',
+      signal: options.signal,
+      onProgress: (message) => options.onProgress?.(null, message),
+      params: board ? { board } : {},
+    },
+  )
   return { design, kind: 'project', boards, board, entry }
 }
 
@@ -117,7 +125,7 @@ export async function loadLibrePcb(
   }
   const element = ELEMENT_ROOT.exec(head)
   if (!element) return null
-  const design = await readDesign('librepcb', key, async () => [{ name: file.name, bytes }], {
+  const design = await readDesign('librepcb', `${READER}|${key}`, async () => [{ name: file.name, bytes }], {
     title: file.name,
     signal: options.signal,
   })

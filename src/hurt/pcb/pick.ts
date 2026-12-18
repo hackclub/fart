@@ -1,7 +1,7 @@
 import { cellSize, distanceToShape, Grid, pieces, type Piece } from './geom'
 import { holeDistance } from './connect'
 import { drawOrder } from './palette'
-import type { Board, Sheet } from './model'
+import { shapeBounds, type Board, type Bounds, type Sheet } from './model'
 
 export type Picked = { item: number } | { hole: number } | null
 
@@ -9,7 +9,23 @@ const KIND_RANK: Record<string, number> = { pad: 0, via: 1, track: 2, graphic: 3
 
 export class BoardPicker {
   #grids = new Map<number, Grid>()
+  // Filled polygons by layer with their bounds: the grid holds their edges, so a point well inside a large zone has
+  // no piece near it.
+  #areas = new Map<number, { item: number; box: Bounds }[]>()
   constructor(readonly board: Board) {}
+
+  #areasOf(layer: number) {
+    let areas = this.#areas.get(layer)
+    if (!areas) {
+      areas = []
+      this.board.items.forEach((item, i) => {
+        if (item.layer === layer && !item.clear && item.shape.t === 'poly')
+          areas!.push({ item: i, box: shapeBounds(item.shape) })
+      })
+      this.#areas.set(layer, areas)
+    }
+    return areas
+  }
 
   #grid(layer: number) {
     let grid = this.#grids.get(layer)
@@ -32,15 +48,17 @@ export class BoardPicker {
     order.forEach((layer, depth) => {
       if (!visible[layer]) return
       const seen = new Set<number>()
-      this.#grid(layer).near(x, y, tolerance, (piece) => {
-        const i = piece.owner
+      const test = (i: number) => {
         if (seen.has(i)) return
         seen.add(i)
         if (distanceToShape(board.items[i].shape, x, y) > tolerance) return
         const item = board.items[i]
         const copper = board.layers[item.layer].kind === 'copper'
         hits.push({ item: i, rank: (copper ? 0 : 10) + (KIND_RANK[item.kind] ?? 3), depth })
-      })
+      }
+      this.#grid(layer).near(x, y, tolerance, (piece) => test(piece.owner))
+      for (const { item, box } of this.#areasOf(layer))
+        if (x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY) test(item)
     })
     hits.sort((a, b) => a.rank - b.rank || a.depth - b.depth)
     const best = hits[0]

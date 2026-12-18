@@ -30,16 +30,18 @@ export class LayerTable {
   #index = new Map<string, number>()
   #labels = new Map<string, Set<string>>()
 
-  get(name: string, label?: string) {
-    let index = this.#index.get(name)
+  // A key other than the name keeps a second layer of the same KiCad kind apart, such as one format layer that can be
+  // shown and hidden on its own.
+  get(name: string, label?: string, key = name) {
+    let index = this.#index.get(key)
     if (index === undefined) {
       index = this.layers.length
       this.layers.push(kicadLayer(name))
-      this.#index.set(name, index)
+      this.#index.set(key, index)
     }
     if (label && label !== name) {
-      let labels = this.#labels.get(name)
-      if (!labels) this.#labels.set(name, (labels = new Set()))
+      let labels = this.#labels.get(key)
+      if (!labels) this.#labels.set(key, (labels = new Set()))
       if (!labels.has(label)) {
         labels.add(label)
         this.layers[index].label = [...labels].join(', ')

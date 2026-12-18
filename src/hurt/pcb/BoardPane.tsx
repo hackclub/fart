@@ -292,7 +292,7 @@ export default function BoardPane({
           const { color } = layerColor(layer)
           const count = compiled.layers[index]?.count ?? 0
           return (
-            <label key={layer.name} className={count ? 'hurt-pcb__layer' : 'hurt-pcb__layer is-empty'}>
+            <label key={index} className={count ? 'hurt-pcb__layer' : 'hurt-pcb__layer is-empty'}>
               <input type="checkbox" checked={visible[index]} onChange={() => toggle(index)} />
               <span className="hurt-pcb__swatch" style={{ background: color }} />
               <span className="hurt-pcb__layer-text">

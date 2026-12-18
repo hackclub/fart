@@ -33,6 +33,9 @@ export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, opti
   const settle = useRef(0)
   const slow = useRef(false)
   const moving = useRef(false)
+  // Still showing the whole design as fitted, so a resize fits it again rather than keeping the old pan.
+  const fitted = useRef(false)
+  const size = useRef({ width: 0, height: 0 })
 
   const paint = useCallback((quick: boolean) => {
     const { surface, draw, background } = opts.current
@@ -63,10 +66,12 @@ export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, opti
     if (!surface || !bounds || !canvas.current) return
     const rect = canvas.current.getBoundingClientRect()
     view.current = fitView(bounds, rect.width, rect.height, flipped)
+    fitted.current = true
     request()
   }, [canvas, request])
 
   const startGesture = useCallback(() => {
+    fitted.current = false
     if (moving.current) return
     moving.current = true
     if (slow.current) opts.current.surface?.keepFrame()
@@ -104,9 +109,20 @@ export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, opti
     if (!el || !surface) return
     const observer = new ResizeObserver(() => {
       const rect = el.getBoundingClientRect()
+      const before = size.current
+      size.current = { width: rect.width, height: rect.height }
       surface.resize(rect.width, rect.height)
-      if (!view.current) fit()
-      else request()
+      const v = view.current
+      if (!v || fitted.current) fit()
+      else {
+        // Keep what was in the middle in the middle.
+        view.current = {
+          ...v,
+          panX: v.panX + (rect.width - before.width) / 2,
+          panY: v.panY + (rect.height - before.height) / 2,
+        }
+        request()
+      }
     })
     observer.observe(el)
     return () => observer.disconnect()
@@ -205,8 +221,9 @@ export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, opti
       const el = canvas.current
       if (!el || !view.current) return
       const rect = el.getBoundingClientRect()
-      const fitted = fitView(bounds, rect.width, rect.height, view.current.flipped, margin)
-      view.current = { ...fitted, zoom: Math.min(fitted.zoom, view.current.zoom * 8) }
+      const framed = fitView(bounds, rect.width, rect.height, view.current.flipped, margin)
+      view.current = { ...framed, zoom: Math.min(framed.zoom, view.current.zoom * 8) }
+      fitted.current = false
       const cx = (bounds.minX + bounds.maxX) / 2
       const cy = (bounds.minY + bounds.maxY) / 2
       view.current.panX = rect.width / 2 - cx * view.current.zoom

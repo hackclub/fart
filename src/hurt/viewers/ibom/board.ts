@@ -130,7 +130,9 @@ class Builder {
 
   add(layer: string, kind: ItemKind, shape: Shape | null, tags: Tags = {}) {
     if (!shape) return
-    const item: Item = { layer: this.table.get(layer), kind, shape }
+    // References and values go on layers of their own, so they can be hidden apart from the rest of the silkscreen.
+    const [name, label] = layer.split('#')
+    const item: Item = { layer: this.table.get(name, label, layer), kind, shape }
     if (tags.net !== undefined) item.net = tags.net
     if (tags.part !== undefined) item.part = tags.part
     if (tags.pad !== undefined) item.pad = tags.pad
@@ -150,6 +152,8 @@ class Builder {
 
   // One of iBOM's drawings: lines, shapes, paths and text, as KiCad exported them.
   drawing(layer: string, d: Raw, kind: ItemKind = 'graphic', tags?: Tags, minWidth = 0) {
+    if (d.ref) layer = `${layer}#references`
+    else if (d.val) layer = `${layer}#values`
     const width = Math.max(num(d.width ?? d.thickness), minWidth)
     const filled = d.filled !== undefined && d.filled !== 0 && d.filled !== false
     if (typeof d.text === 'string') return this.text(layer, d, tags)
@@ -275,6 +279,14 @@ class Builder {
     const shape = ringsShape(rings ?? [local], at)
     const layers = p.both === true ? ['F', 'B'] : list<string>(p.layers).filter((l) => l === 'F' || l === 'B')
     for (const l of layers) this.add(COPPER[l as Side], 'pad', shape, tags)
+    // iBOM marks each part's first pin; it gets an outline on a layer of its own.
+    if (p.pin1 && shape?.t === 'poly') {
+      const ring = shape.rings[0]
+      const pts = new Float64Array(ring.length + 2)
+      pts.set(ring)
+      pts.set(ring.subarray(0, 2), ring.length)
+      this.add('Cmts.User#pin 1 pads', 'graphic', { t: 'line', pts, w: Math.max(0.05, Math.min(w, h) / 10) }, tags)
+    }
     if (p.type === 'th') {
       const [dw, dh] = point(p.drillsize)
       if (dw <= 0) return
