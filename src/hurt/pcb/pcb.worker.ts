@@ -3,6 +3,7 @@ import { serveWorker, transferablesOf } from '../core/workers'
 import { connect } from './connect'
 import type { Board, Design } from './model'
 import { readGerbers } from './formats/gerber'
+import { readEasyEda } from './formats/easyeda'
 
 type Files = { name: string; bytes?: ArrayBuffer; text?: string }[]
 
@@ -25,6 +26,13 @@ serveWorker({
       bytes: bytes ?? (new TextEncoder().encode(text ?? '').buffer as ArrayBuffer),
     }))
     return done({ board: readGerbers(binary, title as string), schematic: null })
+  },
+  easyeda: async ({ files }, progress) => {
+    const binary = (files as Files).map(({ name, bytes, text }) => ({
+      name,
+      bytes: bytes ?? (new TextEncoder().encode(text ?? '').buffer as ArrayBuffer),
+    }))
+    return done(await readEasyEda(binary, progress))
   },
   connect: async ({ board }, progress) => {
     progress('Working out what is connected')

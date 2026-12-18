@@ -1,27 +1,25 @@
 import { isZip, openArchive, openZip, type Archive } from '../../core/archive'
-import {
-  buildEasyEdaProPcbVisual,
-  buildEasyEdaProSchematicVisual,
-  extractEasyEdaProArchive,
-  parseProDocument,
-  type ProArchive,
-  type ProDocument,
-  type ProRecord,
-} from './pro'
-import type { EasyEdaVisualDocument } from './visual'
+import { extractEasyEdaProArchive, parseProDocument, type ProArchive, type ProDocument, type ProRecord } from './pro'
 import { plural } from '../../core/format'
 import { isSqlite, openSqlite, type SqlValue } from './sqlite'
 
-export interface ExtraSheet {
+// A picture EasyEDA saved of a page, for pages that cannot be drawn from the file itself.
+export interface Preview {
   id: string
   label: string
-  build?: () => EasyEdaVisualDocument | null
-  image?: Blob
+  bytes: Uint8Array
+}
+
+// The footprints and symbols of a library file, each shown on its own.
+export interface LibraryItem {
+  key: string
+  name: string
 }
 
 export interface EasyEdaExtra {
   archive: ProArchive
-  sheets: ExtraSheet[]
+  previews: Preview[]
+  library?: { footprints: LibraryItem[]; symbols: LibraryItem[] }
   summary: string
 }
 
@@ -170,7 +168,25 @@ function toV2(doc: EpruDoc, devices?: Map<string, Fields>): ProDocument {
           pad.padType === 'POLYGON'
             ? ['POLYGON', pad.path ?? []]
             : [pad.padType, pad.width, pad.height, pad.radius ?? 0],
+          [],
+          0,
+          0,
+          0,
+          d.plated === false ? 0 : 1,
         ])
+        break
+      case 'PAD_NET': {
+        let key: unknown[] = []
+        try {
+          key = JSON.parse(id) as unknown[]
+        } catch {
+          key = []
+        }
+        if (Array.isArray(key) && key.length >= 3) records.push(['PAD_NET', key[1], key[2], d.padNet])
+        break
+      }
+      case 'TEARDROP':
+        records.push(['FILL', id, 0, d.netName, d.layerId, 0, 0, d.path])
         break
       case 'FILL':
         records.push(['FILL', id, 0, d.netName, d.layerId, d.width, 0, d.path])
@@ -218,7 +234,26 @@ function toV2(doc: EpruDoc, devices?: Map<string, Fields>): ProDocument {
         records.push(['COMPONENT', id, 0, d.layerId, d.x, d.y, d.angle, d.attrs ?? {}])
         break
       case 'ATTR': {
-        records.push(['ATTR', id, 0, d.parentId, d.layerId, d.x, d.y, d.key, d.value])
+        records.push([
+          'ATTR',
+          id,
+          0,
+          d.parentId,
+          d.layerId,
+          d.x,
+          d.y,
+          d.key,
+          d.value,
+          d.keyVisible ? 1 : 0,
+          d.valueVisible ? 1 : 0,
+          d.fontFamily,
+          d.fontSize,
+          d.strokeWidth,
+          0,
+          0,
+          originOf(d.origin),
+          d.angle ?? 0,
+        ])
         const footprint = d.key === 'Device' ? devices?.get(String(d.value))?.Footprint : null
         if (typeof footprint === 'string' && footprint)
           records.push(['ATTR', `${id}:fp`, 0, d.parentId, d.layerId, d.x, d.y, 'Footprint', footprint])
@@ -434,7 +469,7 @@ async function readEpro2(zip: Archive): Promise<EasyEdaExtra> {
     converted.add(doc.uuid)
   }
   const byUuid = new Map(docs.map((d) => [d.uuid, d]))
-  const sheets: ExtraSheet[] = []
+  const previews: Preview[] = []
   for (const entry of zip.entries) {
     const uuid = /^IMAGE\/([^/]+)\.webp$/i.exec(entry.name)?.[1]
     if (!uuid || converted.has(uuid)) continue
@@ -446,37 +481,14 @@ async function readEpro2(zip: Archive): Promise<EasyEdaExtra> {
           ? `PCB render · ${doc.title || uuid}`
           : `Preview · ${doc?.title || uuid}`
     const data = await zip.read(entry).catch(() => null)
-    if (data) sheets.push({ id: `image:${uuid}`, label, image: new Blob([data as BlobPart], { type: 'image/webp' }) })
+    if (data) previews.push({ id: `image:${uuid}`, label, bytes: data.slice() })
   }
   const counts = [
     plural(archive.pcbs.size, 'PCB'),
     plural(archive.schematicSheets.size, 'sheet'),
-    plural(sheets.length, 'preview'),
+    plural(previews.length, 'preview'),
   ]
-  return { archive, sheets, summary: counts.filter((count) => !count.startsWith('0 ')).join(' · ') }
-}
-
-function footprintSheet(doc: ProDocument, key: string, name: string): ExtraSheet {
-  return {
-    id: `footprint:${key}`,
-    label: `Footprint · ${name}`,
-    build: () => buildEasyEdaProPcbVisual(emptyArchive(), doc, name),
-  }
-}
-
-function symbolSheet(doc: ProDocument, key: string, name: string): ExtraSheet {
-  const placed: ProDocument = {
-    docType: 'SCH',
-    records: [
-      ['COMPONENT', 'symbol', '', 0, 0, 0, 0],
-      ['ATTR', 'symbol-ref', 'symbol', 'Symbol', key, 0, 0],
-    ],
-  }
-  return {
-    id: `symbol:${key}`,
-    label: `Symbol · ${name}`,
-    build: () => buildEasyEdaProSchematicVisual({ ...emptyArchive(), symbols: new Map([[key, doc]]) }, placed, name),
-  }
+  return { archive, previews, summary: counts.filter((count) => !count.startsWith('0 ')).join(' · ') }
 }
 
 function attrValue(doc: ProDocument, key: string) {
@@ -486,14 +498,16 @@ function attrValue(doc: ProDocument, key: string) {
 }
 
 function library(archive: ProArchive, titles: Map<string, string>): EasyEdaExtra {
-  const sheets: ExtraSheet[] = []
-  for (const [key, doc] of archive.footprints)
-    sheets.push(footprintSheet(doc, key, titles.get(key) ?? attrValue(doc, 'Footprint') ?? key))
-  for (const [key, doc] of archive.symbols)
-    sheets.push(symbolSheet(doc, key, titles.get(key) ?? attrValue(doc, 'Symbol') ?? key))
+  const footprints = [...archive.footprints]
+    .slice(0, MAX_LIBRARY_SHEETS)
+    .map(([key, doc]) => ({ key, name: titles.get(key) ?? attrValue(doc, 'Footprint') ?? key }))
+  const symbols = [...archive.symbols]
+    .slice(0, Math.max(0, MAX_LIBRARY_SHEETS - footprints.length))
+    .map(([key, doc]) => ({ key, name: titles.get(key) ?? attrValue(doc, 'Symbol') ?? key }))
   return {
-    archive: emptyArchive(),
-    sheets: sheets.slice(0, MAX_LIBRARY_SHEETS),
+    archive: { ...emptyArchive(), footprints: archive.footprints, symbols: archive.symbols },
+    previews: [],
+    library: { footprints, symbols },
     summary: [
       archive.footprints.size && plural(archive.footprints.size, 'footprint'),
       archive.symbols.size && plural(archive.symbols.size, 'symbol'),
@@ -537,7 +551,7 @@ async function readExtra(bytes: ArrayBuffer, ext: string, name: string): Promise
       plural(archive.footprints.size, 'footprint'),
       plural(symbols, 'symbol'),
     ].join(' · ')
-    return { archive, sheets: [], summary }
+    return { archive, previews: [], summary }
   }
   if (isZip(head)) {
     const zip = openZip(bytes)
