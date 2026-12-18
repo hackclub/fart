@@ -10,7 +10,7 @@ import {
   type Path64,
   type Paths64,
   type PolyPath64,
-} from '@countertype/clipper2-ts'
+} from 'clipper2-ts'
 import { emptyBounds, shapeBounds, type Bounds, type Hole, type Item, type Shape } from '../model'
 
 // Copper planes filled from what else is on the board, the way LibrePCB's BoardPlaneFragmentsBuilder fills them, for

@@ -10,7 +10,7 @@ import {
   type Path64,
   type Paths64,
   type PolyPath64,
-} from '@countertype/clipper2-ts'
+} from 'clipper2-ts'
 import { emptyBounds, shapeBounds, type Bounds, type ItemKind, type Shape } from '../model'
 
 // Eagle saves a copper pour's outline and settings but not the copper it pours: it fills polygons again whenever the
