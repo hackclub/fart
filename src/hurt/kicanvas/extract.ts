@@ -20,6 +20,8 @@ import { LayerSet as BoardLayerSet } from "./viewers/board/layers";
 import { SchematicPainter } from "./viewers/schematic/painter";
 import { LayerSet as SchematicLayerSet } from "./viewers/schematic/layers";
 import { DrawingSheetPainter } from "./viewers/drawing-sheet/painter";
+import { schematicNets, type SheetNets } from "./nets";
+import { unescape_string } from "./kicad/common";
 import type { ViewLayer } from "./viewers/base/view-layers";
 import type {
     Board,
@@ -270,6 +272,7 @@ function readBoard(pcb: KicadPCB, title: string): Board {
                         : undefined;
         }
         if (!name) return undefined;
+        name = unescape_string(name);
         let index = netByName.get(name);
         if (index === undefined) {
             index = nets.length;
@@ -480,6 +483,7 @@ function readSheet(
     sheetPath: string,
     name: string,
     parent: number,
+    nets?: SheetNets,
 ): { sheet: Sheet; children: { path: string; link: SheetLink }[] } {
     sch.update_hierarchical_data(sheetPath || undefined);
     const gfx = new Recorder();
@@ -510,17 +514,20 @@ function readSheet(
         if (color.is_transparent_black || color.a === 0) return;
         let symbol: number | undefined;
         let sheet: schematic_items.SchematicSheet | undefined;
+        let net: number | undefined;
         for (const item of painter.stack) {
             if (item instanceof schematic_items.SchematicSymbol)
                 symbol = symbolIndex.get(item);
             else if (item instanceof schematic_items.SchematicSheet)
                 sheet = item;
+            net = nets?.items.get(item) ?? net;
         }
         const css = color.to_css();
         const out: SchShape =
             fill && shape.t !== "line"
                 ? { shape, color: css, fill: css, role: role(current) }
                 : { shape, color: css, role: role(current) };
+        if (net !== undefined) out.net = net;
         if (symbol !== undefined) {
             out.part = symbol;
             growShape(symbols[symbol]!.bbox, shape);
@@ -602,7 +609,7 @@ function readSheet(
             paper,
             shapes,
             symbols,
-            pins: [],
+            pins: nets?.pins ?? [],
             links: children.map((c) => c.link),
             bounds,
         },
@@ -641,15 +648,44 @@ async function readSchematic(
     const ordered = [root, ...pages.filter((p) => p !== root)];
     const parentOf = new Map<string, number>();
 
-    for (const page of ordered) {
-        const doc = page.document;
-        if (!(doc instanceof KicadSch)) continue;
+    const docs = ordered.filter((p) => p.document instanceof KicadSch);
+    const pageByPath = new Map(docs.map((p) => [p.sheet_path, p]));
+    const namesOf = (page: (typeof docs)[number]): string[] => {
+        if (
+            page === root ||
+            page.sheet_path.split("/").filter(Boolean).length <= 1
+        )
+            return [];
+        const up = pageByPath.get(
+            page.sheet_path.slice(0, page.sheet_path.lastIndexOf("/")),
+        );
+        return [
+            ...(up && up !== page ? namesOf(up) : []),
+            page.name ?? page.filename,
+        ];
+    };
+    let connected: ReturnType<typeof schematicNets> | null = null;
+    try {
+        connected = schematicNets(
+            docs.map((p) => ({
+                sch: p.document as KicadSch,
+                path: p.sheet_path,
+                names: namesOf(p),
+            })),
+        );
+    } catch (e) {
+        console.warn("[fart] schematic nets", e);
+    }
+
+    for (const page of docs) {
+        const doc = page.document as KicadSch;
         const parent = parentOf.get(page.sheet_path) ?? -1;
         const { sheet, children } = readSheet(
             doc,
             page.sheet_path,
             page === root ? "Root" : (page.name ?? page.filename),
             parent,
+            connected?.sheets[docs.indexOf(page)],
         );
         const index = sheets.length;
         sheet.name =
@@ -675,7 +711,7 @@ async function readSchematic(
     for (const sheet of sheets)
         sheet.links = sheet.links.filter((l) => l.sheet >= 0);
 
-    return { title, sheets, nets: [], notes: [] };
+    return { title, sheets, nets: connected?.nets ?? [], notes: [] };
 }
 
 export async function extractKiCad(

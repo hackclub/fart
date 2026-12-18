@@ -119,6 +119,14 @@ export interface SchSymbol {
   props?: [string, string][]
 }
 
+// A net name placed on a sheet, for formats whose nets are worked out from the drawing: it joins whatever wire or pin
+// is at its point to every other label of the same name.
+export interface SheetLabel {
+  name: string
+  x: number
+  y: number
+}
+
 export interface SheetLink {
   bbox: Bounds
   sheet: number
@@ -137,6 +145,7 @@ export interface Sheet {
   symbols: SchSymbol[]
   pins: SchPin[]
   links: SheetLink[]
+  labels?: SheetLabel[]
   bounds: Bounds
 }
 

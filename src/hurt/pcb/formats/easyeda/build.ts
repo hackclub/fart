@@ -9,10 +9,12 @@ import {
   type Item,
   type ItemKind,
   type Part,
+  type SchPin,
   type SchShape,
   type Shape,
   type Sheet,
   type SchSymbol,
+  type SheetLabel,
 } from '../../model'
 
 // Collects the shapes of one EasyEDA board or sheet in the file's own units and hands them over in millimetres, y
@@ -239,6 +241,8 @@ export class BoardBuilder {
 export class SheetBuilder {
   readonly shapes: SchShape[] = []
   readonly symbols: SchSymbol[] = []
+  readonly pins: SchPin[] = []
+  readonly labels: SheetLabel[] = []
   full = false
 
   constructor(
@@ -261,6 +265,17 @@ export class SheetBuilder {
       out[i + 1] = this.y(pts[i + 1])
     }
     return out
+  }
+
+  // A pin's connection point and a net label's, in file units.
+  pin(part: number, number: string, name: string | undefined, x: number, y: number) {
+    const pin: SchPin = { part, number, x: this.x(x), y: this.y(y) }
+    if (name && name !== number) pin.name = name
+    this.pins.push(pin)
+  }
+
+  netLabel(name: string, x: number, y: number) {
+    if (name.trim()) this.labels.push({ name: name.trim(), x: this.x(x), y: this.y(y) })
   }
 
   symbol(symbol: Omit<SchSymbol, 'bbox'>) {
@@ -326,10 +341,11 @@ export class SheetBuilder {
       paper: null,
       shapes: this.shapes,
       symbols: this.symbols,
-      pins: [],
+      pins: this.pins,
       links: [],
       bounds,
     }
+    if (this.labels.length) sheet.labels = this.labels
     if (file) sheet.file = file
     return sheet
   }

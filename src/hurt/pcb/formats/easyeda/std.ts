@@ -504,6 +504,9 @@ export function readStdSheet(record: Fields, name: string, path: string): Sheet 
     for (const p of svgPath(path ?? '')) s.line(p.pts, C.pin, WIRE, 'pin', part)
     const nameSeg = (seg[3] ?? '').split('~')
     const numSeg = (seg[4] ?? '').split('~')
+    // The pin's dot is where wires meet it.
+    const end = (seg[1] ?? '').split('~')
+    s.pin(part, numSeg[4] || head[3] || '', nameSeg[4], num(end[0], num(head[4])), num(end[1], num(head[5])))
     if (nameSeg[0] === '1')
       label(
         nameSeg[4] ?? '',
@@ -572,6 +575,7 @@ export function readStdSheet(record: Fields, name: string, path: string): Sheet 
     const port = /netport/i.test(head[1] ?? '')
     const ink = port ? C.labelGlobal : C.body
     const mark = (seg[2] ?? '').split('~')
+    if (mark[0]) s.netLabel(mark[0], num(head[2]), num(head[3]))
     if (mark[0] && mark[6] !== '0')
       label(
         mark[0],
@@ -608,9 +612,10 @@ export function readStdSheet(record: Fields, name: string, path: string): Sheet 
         break
       }
       case 'O':
-        for (const p of svgPath(f[4] ?? '')) s.line(p.pts, C.noConnect, WIRE, 'wire')
+        for (const p of svgPath(f[4] ?? '')) s.line(p.pts, C.noConnect, WIRE, 'note')
         break
       case 'N':
+        s.netLabel(f[5] ?? '', num(f[1]), num(f[2]))
         label(f[5] ?? '', num(f[8] || f[1]), num(f[9] || f[2]), num(f[3]), f[7], f[11], C.labelLocal, 'label')
         break
       case 'F':

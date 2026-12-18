@@ -769,3 +769,5 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-pcb__hint.is-dark { color: #b7c0cc; }
 select.hurt-pcb__chip { appearance: none; padding-right: 0.45rem; }
 .hurt-pcb__chip[aria-pressed='false'] { opacity: 0.6; }
+.hurt-pcb__scope { flex-wrap: wrap; }
+.hurt-pcb__pins { max-height: 16rem; overflow: auto; }

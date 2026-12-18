@@ -121,3 +121,28 @@ export function snapPoint(board: Board, visible: boolean[], x: number, y: number
   })
   return best
 }
+
+const NET_ROLES = new Set(['wire', 'bus', 'junction', 'label', 'pin'])
+
+// The net of the wire, junction, label or pin nearest a click, or of the pin end the click is on.
+export function pickSheetNet(sheet: Sheet, x: number, y: number, tolerance: number): number | null {
+  let best: number | null = null
+  let near = tolerance
+  for (const s of sheet.shapes) {
+    if (s.net === undefined || !s.role || !NET_ROLES.has(s.role)) continue
+    const d = distanceToShape(s.shape, x, y)
+    if (d < near || (d === near && s.role === 'wire')) {
+      near = d
+      best = s.net
+    }
+  }
+  for (const pin of sheet.pins) {
+    if (pin.net === undefined) continue
+    const d = Math.hypot(pin.x - x, pin.y - y)
+    if (d < near) {
+      near = d
+      best = pin.net
+    }
+  }
+  return best
+}

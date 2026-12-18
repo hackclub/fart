@@ -3,7 +3,7 @@ import { compileSheet } from './compile'
 import { emptyBounds, hasArea, shapeBounds, type Bounds, type Marker, type Schematic } from './model'
 import type { FocusPoint } from './BoardPane'
 import { SCHEMATIC_BACKGROUND } from './palette'
-import { pickSheet } from './pick'
+import { pickSheet, pickSheetNet } from './pick'
 import { SheetCanvas } from './render'
 import { useStage } from './useStage'
 import { MeasureReadout, addMeasurePoint, type MeasurePoint } from '../ui/Measure'
@@ -55,7 +55,8 @@ export default function SheetPane({
   const chunks = useMemo(() => compileSheet(current), [current])
   const [surface, setSurface] = useState<SheetCanvas | null>(null)
   const [symbol, setSymbol] = useState<number | null>(null)
-  const [side, setSide] = useState<'sheets' | 'symbols'>(schematic.sheets.length > 1 ? 'sheets' : 'symbols')
+  const [net, setNet] = useState<number | null>(null)
+  const [side, setSide] = useState<'sheets' | 'symbols' | 'nets'>(schematic.sheets.length > 1 ? 'sheets' : 'symbols')
   const [filter, setFilter] = useState('')
   const [points, setPoints] = useState<MeasurePoint[]>([])
   // A symbol chosen from the list on another sheet, selected once that sheet is drawn.
@@ -66,7 +67,10 @@ export default function SheetPane({
     if (!canvas.current) return
     setSurface(new SheetCanvas(canvas.current, chunks))
     zoomTarget.current = pending.current
-    setSymbol(pending.current)
+    if (pending.current !== null) {
+      setSymbol(pending.current)
+      setNet(null)
+    } else setSymbol(null)
     pending.current = null
     setPoints([])
   }, [chunks])
@@ -84,6 +88,46 @@ export default function SheetPane({
   }, [current])
 
   const selected = symbol !== null ? current.symbols[symbol] : null
+  const highlight = useMemo(() => {
+    if (net === null) return null
+    const only = new Set<number>()
+    current.shapes.forEach((s, i) => s.net === net && only.add(i))
+    return only.size ? compileSheet(current, only) : null
+  }, [current, net])
+  // Every pin on the selected net, on every sheet, and the sheets it reaches.
+  const netPins = useMemo(() => {
+    if (net === null) return null
+    const pins: { ref: string; number: string; name?: string; sheet: number; part: number }[] = []
+    const sheets = new Set<number>()
+    schematic.sheets.forEach((s, sheetIndex) => {
+      if (s.shapes.some((x) => x.net === net)) sheets.add(sheetIndex)
+      for (const pin of s.pins)
+        if (pin.net === net) {
+          sheets.add(sheetIndex)
+          const ref = s.symbols[pin.part]?.ref ?? '?'
+          pins.push({ ref, number: pin.number, name: pin.name, sheet: sheetIndex, part: pin.part })
+        }
+    })
+    pins.sort(
+      (a, b) =>
+        a.ref.localeCompare(b.ref, undefined, { numeric: true }) ||
+        a.number.localeCompare(b.number, undefined, { numeric: true }),
+    )
+    return { pins, sheets: [...sheets] }
+  }, [schematic, net])
+  const symbolPins = useMemo(
+    () =>
+      symbol === null
+        ? []
+        : current.pins
+            .filter((p) => p.part === symbol)
+            .sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true })),
+    [current, symbol],
+  )
+  const choose = (next: { symbol: number } | { net: number } | null) => {
+    setSymbol(next && 'symbol' in next ? next.symbol : null)
+    setNet(next && 'net' in next ? next.net : null)
+  }
 
   const stage = useStage(canvas, {
     surface,
@@ -91,7 +135,7 @@ export default function SheetPane({
     flipped: false,
     background: SCHEMATIC_BACKGROUND,
     draw: (view) =>
-      surface?.render({ view, highlight: null, boxes: selected ? [selected.bbox] : [], markers, measure: points }),
+      surface?.render({ view, highlight, boxes: selected ? [selected.bbox] : [], markers, measure: points }),
     onClick: (sx, sy, view) => {
       const p = stage.world(sx, sy)
       if (!p) return
@@ -99,9 +143,12 @@ export default function SheetPane({
         setPoints((current) => addMeasurePoint(current, p))
         return
       }
+      const tolerance = Math.max(0.3, 4 / view.zoom)
+      const onNet = pickSheetNet(current, p.x, p.y, tolerance)
+      if (onNet !== null) return choose({ net: onNet })
       const hit = pickSheet(current, p.x, p.y, 2 / view.zoom)
-      if (hit.link && !hit.symbol) return onSheet(hit.link.sheet)
-      setSymbol(hit.symbol)
+      if (hit.link && hit.symbol === null) return onSheet(hit.link.sheet)
+      choose(hit.symbol !== null ? { symbol: hit.symbol } : null)
     },
   })
 
@@ -113,7 +160,7 @@ export default function SheetPane({
     else if (chosen && hasArea(chosen.bbox)) stage.zoomTo(chosen.bbox, 0.35)
     else stage.fit()
   }, [stage, surface, focus])
-  useEffect(() => stage.request(), [stage, selected, markers, points])
+  useEffect(() => stage.request(), [stage, selected, highlight, markers, points])
 
   const order = useMemo(() => treeOrder(schematic), [schematic])
   const query = filter.trim().toLowerCase()
@@ -125,9 +172,27 @@ export default function SheetPane({
         .sort((a, b) => a.sym.ref.localeCompare(b.sym.ref, undefined, { numeric: true })),
     [schematic],
   )
+  const netRows = useMemo(() => {
+    const counts = new Map<number, number>()
+    for (const s of schematic.sheets)
+      for (const pin of s.pins) if (pin.net !== undefined) counts.set(pin.net, (counts.get(pin.net) ?? 0) + 1)
+    return schematic.nets
+      .map((name, index) => ({ name, index, pins: counts.get(index) ?? 0 }))
+      .filter((row) => !row.name.startsWith('unconnected-') && (row.pins > 0 || !row.name.startsWith('Unnamed net')))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+  }, [schematic])
+  const chooseNet = (index: number) => {
+    choose({ net: index })
+    if (!current.shapes.some((s) => s.net === index) && !current.pins.some((p) => p.net === index)) {
+      const other = schematic.sheets.findIndex(
+        (s) => s.pins.some((p) => p.net === index) || s.shapes.some((x) => x.net === index),
+      )
+      if (other >= 0) onSheet(other)
+    }
+  }
   const chooseSymbol = (sheetIndex: number, index: number) => {
     if (sheetIndex === sheet) {
-      setSymbol(index)
+      choose({ symbol: index })
       const b = current.symbols[index]?.bbox
       if (b && hasArea(b)) stage.zoomTo(b, 0.35)
       return
@@ -148,6 +213,11 @@ export default function SheetPane({
           <button type="button" role="tab" aria-selected={side === 'symbols'} onClick={() => setSide('symbols')}>
             Symbols {symbolRows.length}
           </button>
+          {netRows.length > 0 && (
+            <button type="button" role="tab" aria-selected={side === 'nets'} onClick={() => setSide('nets')}>
+              Nets {netRows.length}
+            </button>
+          )}
         </div>
         {side === 'sheets' && schematic.sheets.length > 1 ? (
           order.map((i) => (
@@ -161,6 +231,28 @@ export default function SheetPane({
               {schematic.sheets[i].name}
             </button>
           ))
+        ) : side === 'nets' && netRows.length > 0 ? (
+          <>
+            <input
+              className="hurt-pcb__filter"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter nets"
+              aria-label="Filter nets"
+            />
+            <ul className="hurt-pcb__list">
+              {netRows
+                .filter((row) => !query || row.name.toLowerCase().includes(query))
+                .map((row) => (
+                  <li key={row.index}>
+                    <button type="button" aria-pressed={net === row.index} onClick={() => chooseNet(row.index)}>
+                      <span>{row.name}</span>
+                      <span>{row.pins}</span>
+                    </button>
+                  </li>
+                ))}
+            </ul>
+          </>
         ) : (
           <>
             <input
@@ -215,8 +307,69 @@ export default function SheetPane({
             <MeasureReadout points={points} pxPerMm={1} subject="sheet" />
           </div>
         )}
-        {current.links.length > 0 && !selected && !measuring && (
-          <p className="hurt-pcb__hint">Click a sheet box to open it.</p>
+        {!selected && net === null && !measuring && (current.links.length > 0 || schematic.nets.length > 0) && (
+          <p className="hurt-pcb__hint">
+            {[
+              schematic.nets.length > 0 ? 'Click a wire or pin to follow its net.' : '',
+              current.links.length > 0 ? 'Click a sheet box to open it.' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          </p>
+        )}
+        {net !== null && netPins && (
+          <div className="hurt-pcb__info" role="region" aria-label="Selection">
+            <div className="hurt-pcb__info-head">
+              <div>
+                <strong>Net {schematic.nets[net]}</strong>
+                <span>
+                  {[
+                    `${netPins.pins.length} ${netPins.pins.length === 1 ? 'pin' : 'pins'}`,
+                    netPins.sheets.length > 1 ? `${netPins.sheets.length} sheets` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="hurt-pcb__close"
+                aria-label="Clear selection"
+                onClick={() => choose(null)}
+              >
+                ×
+              </button>
+            </div>
+            {netPins.sheets.length > 1 && (
+              <div className="hurt-pcb__scope">
+                {netPins.sheets.map((i) => (
+                  <button key={i} type="button" aria-pressed={i === sheet} onClick={() => i !== sheet && onSheet(i)}>
+                    {schematic.sheets[i].name}
+                  </button>
+                ))}
+              </div>
+            )}
+            {netPins.pins.length > 0 ? (
+              <>
+                <p className="hurt-pcb__label">Connected to</p>
+                <ul className="hurt-pcb__pins">
+                  {netPins.pins.map((pin, i) => (
+                    <li key={i}>
+                      <button type="button" onClick={() => chooseSymbol(pin.sheet, pin.part)}>
+                        <span>{pin.ref}</span>
+                        <span>
+                          {pin.name ? `${pin.name} · ` : ''}pin {pin.number}
+                          {pin.sheet !== sheet ? ` · ${schematic.sheets[pin.sheet].name}` : ''}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="hurt-pcb__muted">Not connected to any symbol's pins.</p>
+            )}
+          </div>
         )}
         {selected && (
           <div className="hurt-pcb__info" role="region" aria-label="Selection">
@@ -229,7 +382,7 @@ export default function SheetPane({
                 type="button"
                 className="hurt-pcb__close"
                 aria-label="Clear selection"
-                onClick={() => setSymbol(null)}
+                onClick={() => choose(null)}
               >
                 ×
               </button>
@@ -253,6 +406,28 @@ export default function SheetPane({
                     </div>
                   ))}
               </dl>
+            )}
+            {symbolPins.length > 0 && (
+              <>
+                <p className="hurt-pcb__label">Pins</p>
+                <ul className="hurt-pcb__pins">
+                  {symbolPins.map((pin, i) => (
+                    <li key={i}>
+                      <button
+                        type="button"
+                        disabled={pin.net === undefined}
+                        onClick={() => pin.net !== undefined && choose({ net: pin.net })}
+                      >
+                        <span>
+                          {pin.number}
+                          {pin.name ? ` ${pin.name}` : ''}
+                        </span>
+                        <span>{pin.net !== undefined ? schematic.nets[pin.net] : ''}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
           </div>
         )}

@@ -1,5 +1,6 @@
 import { extractKiCad } from 'virtual:kicanvas-extract'
 import { serveWorker, transferablesOf } from '../core/workers'
+import { fillSheetNets } from './sheetNets'
 import { connect } from './connect'
 import type { Board, Design } from './model'
 import { readGerbers } from './formats/gerber'
@@ -21,6 +22,7 @@ function binaryOf(files: Files) {
 }
 
 function done(design: Design) {
+  if (design.schematic) fillSheetNets(design.schematic)
   return { result: design, transfer: transferablesOf(design) }
 }
 
