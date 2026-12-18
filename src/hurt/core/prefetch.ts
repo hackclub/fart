@@ -197,7 +197,7 @@ function plan(source: FileSource) {
         keys: [key],
         rank: 0,
         cpu: true,
-        run: () => import('../viewers/altium/load').then((m) => m.loadAltium(source, file)),
+        run: () => import('../viewers/altium/load').then((m) => m.loadAltiumDesign(source, file)),
       })
     } else if (file.kind === 'librepcb' && file.ext !== 'lp') {
       jobs.push({

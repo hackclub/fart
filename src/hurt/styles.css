@@ -568,6 +568,9 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-eagle__parts { width: min(30rem, 50vw); overflow: auto; border-left: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); }
 .hurt-eagle__parts .hurt-grid { width: 100%; }
 .hurt-eagle__parts .hurt-grid td { white-space: nowrap; }
+.hurt-altium__parts { width: min(32rem, 50vw); flex: none; overflow: auto; border-left: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); }
+.hurt-altium__parts .hurt-grid { width: 100%; }
+.hurt-altium__parts .hurt-grid td { white-space: nowrap; }
 
 .hurt-fritzing__stage { position: relative; display: flex; flex: 1 1 0; min-height: 0; background: var(--color-ink); }
 .hurt-fritzing__stage.is-paper { background: var(--hurt-sheet); }

@@ -4,6 +4,7 @@ import { connect } from './connect'
 import type { Board, Design } from './model'
 import { readGerbers } from './formats/gerber'
 import { readEagle } from './formats/eagle'
+import { readAltium } from './formats/altium'
 
 type Files = { name: string; bytes?: ArrayBuffer; text?: string }[]
 
@@ -31,6 +32,18 @@ serveWorker({
     progress('Reading the Eagle files')
     const sources = (files as Files).map(({ name, bytes, text }) => ({ name, text: text ?? decoder.decode(bytes) }))
     return done(readEagle(sources))
+  altium: async ({ files, title }, progress) => {
+    progress('Reading the Altium files')
+    const binary = (files as Files).map(({ name, bytes, text }) => ({
+      name,
+      bytes: bytes ?? (new TextEncoder().encode(text ?? '').buffer as ArrayBuffer),
+    }))
+    try {
+      return done(readAltium(binary, title as string))
+    } catch (error) {
+      if (error instanceof Error && error.constructor === Error) throw error
+      throw new Error('This Altium file is damaged or uses a layout the viewer does not know.')
+    }
   },
   connect: async ({ board }, progress) => {
     progress('Working out what is connected')
