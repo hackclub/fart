@@ -42,7 +42,7 @@
     "esbuild": "0.28.2",
     "prettier": "3.8.1",
     "typescript": "5.9.3",
-    "vite": "7.3.7"
+    "vite": "7.3.8"
   },
   "allowScripts": {
     "@swc/core": true,
