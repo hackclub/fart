@@ -496,7 +496,8 @@ export function readProBoard(archive: ProArchive, doc: ProDocument, key: string,
     const id = str(rec[1])
     const own = attrs.get(id) ?? new Map<string, string>()
     const placed = (rec[7] ?? {}) as Record<string, unknown>
-    const fpKey = own.get('Footprint') ?? ''
+    const device = archive.projectInfo?.devices?.get(own.get('Device') ?? '')
+    const fpKey = own.get('Footprint') || device?.get('Footprint') || ''
     const footprint =
       embedded.get(`${key}_${id}`)?.records ??
       archive.footprints.get(fpKey)?.records ??
@@ -507,7 +508,10 @@ export function readProBoard(archive: ProArchive, doc: ProDocument, key: string,
     const fpTitle = (footprint?.find((r) => r[0] === 'HEAD')?.[1] as { title?: unknown } | undefined)?.title
     const part = b.part({
       ref: own.get('Designator') ?? '',
-      value: resolve(own.get('Name') || own.get('Value') || str(placed.Value), (k) => own.get(k) ?? placed[k]),
+      value: resolve(
+        own.get('Name') || own.get('Value') || str(placed.Value) || device?.get('Name') || device?.get('Value'),
+        (k) => own.get(k) ?? placed[k] ?? device?.get(k),
+      ),
       footprint: typeof fpTitle === 'string' && fpTitle ? fpTitle : str(placed['Origin Footprint']) || undefined,
       side: bottom ? 'bottom' : 'top',
       x: t.cx,
@@ -736,6 +740,7 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
   }
 
   const attrsOf = new Map<string, Map<string, string>>()
+  const placedOf = new Map<string, Map<string, ProRecord>>()
   for (const rec of doc.records)
     if (rec[0] === 'ATTR') {
       const parent = str(rec[2])
@@ -744,6 +749,9 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
       let m = attrsOf.get(parent)
       if (!m) attrsOf.set(parent, (m = new Map()))
       m.set(key, rec[4] == null ? '' : str(rec[4]))
+      let r = placedOf.get(parent)
+      if (!r) placedOf.set(parent, (r = new Map()))
+      r.set(key, rec)
     }
 
   const symbol = (
@@ -752,6 +760,7 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
     attrs: Map<string, string>,
     partId: string,
     part: number | undefined,
+    placedAttrs: Map<string, ProRecord> = new Map(),
   ) => {
     const symStyles = fontStyles(sym)
     const filtered = sym.records.some((r) => r[0] === 'PART' && r[1] === partId)
@@ -784,11 +793,15 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
         }
         case 'ATTR': {
           // ["ATTR", id, parent, key, value, keyVisible, valueVisible, x, y, rotation, style]
-          const value = rec[4]
-          if (typeof value !== 'string' || !shown(rec[6]) || hiddenPins.has(str(rec[2])) || ID.test(value)) break
-          if (rec[2] === '' && attrs.has(str(rec[3]))) break
-          if (typeof rec[7] !== 'number' || typeof rec[8] !== 'number') break
+          // A part's own value replaces the symbol's; when the part gives it no place of its own (a net port's name,
+          // a title block's fields) it goes where the symbol puts it, shown unless the part hides it.
           const key = str(rec[3])
+          const placed = rec[2] === '' ? placedAttrs.get(key) : undefined
+          if (placed && typeof placed[7] === 'number' && typeof placed[8] === 'number') break
+          const value = placed ? placed[4] : rec[4]
+          const visible = placed && placed[6] != null ? placed[6] : rec[6]
+          if (typeof value !== 'string' || !shown(visible) || hiddenPins.has(str(rec[2])) || ID.test(value)) break
+          if (typeof rec[7] !== 'number' || typeof rec[8] !== 'number') break
           const pinText = key === 'NAME' || key === 'NUMBER'
           text(
             t,
@@ -902,6 +915,7 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
         // ["COMPONENT", id, partId, x, y, rotation, mirror, …]
         const id = str(rec[1])
         const attrs = attrsOf.get(id)
+        const device = archive.projectInfo?.devices?.get(attrs?.get('Device') ?? '')
         const symbolId = attrs?.get('Symbol') || archive.projectInfo?.deviceSymbols?.get(attrs?.get('Device') ?? '')
         const sym = attrs && archive.symbols.get(symbolId ?? '')
         if (!sym || !attrs) break
@@ -911,8 +925,9 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
         let part: number | undefined
         if (!drawing) {
           const ref = attrs.get('Designator') ?? ''
-          const value = resolve(attrs.get('Name') || attrs.get('Value') || attrs.get('Global Net Name'), (k) =>
-            attrs.get(k),
+          const value = resolve(
+            attrs.get('Name') || attrs.get('Value') || attrs.get('Global Net Name') || device?.get('Name'),
+            (k) => attrs.get(k) ?? device?.get(k),
           )
           const props: [string, string][] = []
           for (const [key, value] of attrs)
@@ -927,7 +942,7 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
           part = s.symbol({ ref, value, props })
         }
         const t: Transform = { cx: n(rec, 3), cy: n(rec, 4), rotation: n(rec, 5), mirror: shown(rec[6]) }
-        symbol(sym, t, attrs, str(rec[2]), part)
+        symbol(sym, t, attrs, str(rec[2]), part, placedOf.get(id))
         break
       }
       case 'JUNCTION':
@@ -938,10 +953,11 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
         break
       }
       case 'ATTR': {
-        // Values that are ids (of a device or footprint) mean nothing on the page.
+        // Values that are ids (of a device or footprint) mean nothing on the page. An unset visibility is the default,
+        // which shows a placed value, such as a net port's name.
         const value = rec[4]
-        if (typeof value !== 'string' || !shown(rec[6]) || ID.test(value)) break
         if (typeof rec[7] !== 'number' || typeof rec[8] !== 'number') break
+        if (typeof value !== 'string' || !(shown(rec[6]) || rec[6] == null) || ID.test(value)) break
         const key = str(rec[3])
         text(
           IDENTITY,

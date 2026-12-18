@@ -12,7 +12,7 @@ register(
   'step stp iges igs brep brp fcstd fcbak fcstd1 f3d f3z x_t x_b xmt_txt xmt_bin stl obj ply 3mf gltf glb dae fbx amf wrl vrml 3ds vtk vtp usdz usdc usda usd pcb3d blend blend1 dwg',
 )
 register('kicad', 'kicad_sch kicad_pcb kicad_pro')
-register('easyeda', 'epro esch epcb eproproject epro2 eprj efoo esym elibz')
+register('easyeda', 'epro esch epcb eproproject epro2 eprj eprj2 efoo esym elibz elibz2')
 register('eagle', 'brd sch lbr')
 register('altium', 'schdoc pcbdoc prjpcb')
 register('fritzing', 'fzz fzpz')
@@ -366,6 +366,7 @@ const PCB_RANK: Record<string, number> = {
   epro: 0,
   epro2: 0,
   eprj: 0,
+  eprj2: 0,
   prjpcb: 0,
   lpp: 0,
   kicad_sch: 1,
@@ -378,6 +379,7 @@ const PCB_RANK: Record<string, number> = {
   efoo: 4,
   esym: 4,
   elibz: 4,
+  elibz2: 4,
   fzpz: 4,
 }
 

@@ -82,6 +82,19 @@ async function readEprj(bytes: Uint8Array): Promise<{ archive: ProArchive; symbo
   }
   for (const [uuid, list] of sheets)
     info.schematics.push({ uuid, name: names.get(uuid) ?? uuid, sheets: list.sort((a, b) => a.id - b.id) })
+  // Placed parts often name only their device; the device's attributes give its symbol, footprint and name.
+  const devices = new Map<string, Map<string, string>>()
+  for (const row of db.rows('attributes')) {
+    const device = String(row.device_uuid ?? '')
+    if (!device || typeof row.key !== 'string' || typeof row.value !== 'string') continue
+    let map = devices.get(device)
+    if (!map) devices.set(device, (map = new Map()))
+    map.set(row.key, row.value)
+  }
+  info.devices = devices
+  info.deviceSymbols = new Map(
+    [...devices].flatMap(([uuid, map]) => (map.get('Symbol') ? [[uuid, map.get('Symbol')!]] : [])),
+  )
   let symbols = 0
   for (const row of db.rows('components')) {
     const doc = parseProDocument(await decodeDataStr(row.dataStr).catch(() => ''))
@@ -90,6 +103,47 @@ async function readEprj(bytes: Uint8Array): Promise<{ archive: ProArchive; symbo
     if (row.docType === DOC_TYPE.SYMBOL) symbols++
   }
   return { archive, symbols }
+}
+
+// EasyEDA Pro 3 project databases keep their documents as opaque history records the viewer cannot read, but they can
+// hold a picture of each page, named in the project's structure.
+function readEprj2(bytes: Uint8Array): EasyEdaExtra {
+  const db = openSqlite(bytes)
+  let structure: Fields = {}
+  for (const row of db.rows('project_structures')) {
+    try {
+      structure = JSON.parse(String(row.structure)) as Fields
+    } catch {
+      continue
+    }
+  }
+  const titles = new Map<string, string>()
+  for (const [kind, group] of [
+    ['Schematic', structure.sheets],
+    ['PCB render', structure.pcbs],
+  ] as const)
+    for (const [uuid, entry] of Object.entries((group ?? {}) as Record<string, Fields>))
+      titles.set(uuid, `${kind} · ${String(entry?.title ?? entry?.name ?? uuid)}`)
+  const previews: Preview[] = []
+  for (const row of db.rows('project_images')) {
+    const data = typeof row.image_data === 'string' ? row.image_data : ''
+    if (!data) continue
+    try {
+      const bytes = Uint8Array.from(atob(data.replace(/^data:[^,]*,/, '')), (c) => c.charCodeAt(0))
+      previews.push({
+        id: `image:${String(row.uuid)}`,
+        label: titles.get(String(row.uuid)) ?? `Preview · ${String(row.uuid)}`,
+        bytes,
+      })
+    } catch {
+      continue
+    }
+  }
+  if (!previews.length)
+    throw new Error(
+      'This EasyEDA Pro 3 project keeps its boards and sheets in a form the viewer cannot read, and has no saved pictures of them.',
+    )
+  return { archive: emptyArchive(), previews, summary: plural(previews.length, 'preview') }
 }
 
 function parseEpru(text: string): EpruDoc[] {
@@ -491,6 +545,21 @@ async function readEpro2(zip: Archive): Promise<EasyEdaExtra> {
   return { archive, previews, summary: counts.filter((count) => !count.startsWith('0 ')).join(' · ') }
 }
 
+// An EasyEDA Pro 3 library: the same line records as .epro2, in .elibu files.
+async function readElibz2(zip: Archive): Promise<EasyEdaExtra> {
+  const archive = emptyArchive()
+  const titles = new Map<string, string>()
+  for (const entry of zip.entries)
+    if (/\.elibu$/i.test(entry.name))
+      for (const doc of parseEpru(decoder.decode(await zip.read(entry).catch(() => undefined)))) {
+        if (doc.docType === 'FOOTPRINT') archive.footprints.set(doc.uuid, toV2(doc))
+        else if (doc.docType === 'SYMBOL') archive.symbols.set(doc.uuid, symbolToV2(doc))
+        else continue
+        if (doc.title) titles.set(doc.uuid, doc.title)
+      }
+  return library(archive, titles)
+}
+
 function attrValue(doc: ProDocument, key: string) {
   const attr = doc.records.find((r) => r[0] === 'ATTR' && (r[7] === key || r[3] === key))
   const value = attr?.[7] === key ? attr[8] : attr?.[4]
@@ -544,6 +613,8 @@ export async function readEasyEdaExtra(bytes: ArrayBuffer, ext: string, name: st
 async function readExtra(bytes: ArrayBuffer, ext: string, name: string): Promise<EasyEdaExtra | null> {
   const head = new Uint8Array(bytes, 0, Math.min(bytes.byteLength, 100))
   if (isSqlite(head)) {
+    const db = openSqlite(new Uint8Array(bytes))
+    if (db.has('project_structures') && db.rows('documents').next().done) return readEprj2(new Uint8Array(bytes))
     const { archive, symbols } = await readEprj(new Uint8Array(bytes))
     const summary = [
       plural(archive.pcbs.size, 'PCB'),
@@ -556,6 +627,7 @@ async function readExtra(bytes: ArrayBuffer, ext: string, name: string): Promise
   if (isZip(head)) {
     const zip = openZip(bytes)
     if (zip.entries.some((e) => /\.epru$/i.test(e.name))) return readEpro2(zip)
+    if (zip.entries.some((e) => /\.elibu$/i.test(e.name))) return readElibz2(zip)
     if (ext !== 'elibz') return null
     const archive = await extractEasyEdaProArchive(bytes)
     return library(archive, await libraryTitles(zip))

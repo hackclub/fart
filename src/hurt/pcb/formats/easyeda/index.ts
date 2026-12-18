@@ -8,7 +8,7 @@ import {
   type ProArchive,
   type ProDocument,
 } from '../../../viewers/easyeda/pro'
-import type { Board, Design, Sheet } from '../../model'
+import { emptyBounds, hasArea, shapeBounds, type Board, type Design, type Sheet } from '../../model'
 import { readProBoard, readProSheet } from './pro'
 import { listStdDocuments, readStdBoard, readStdSheet } from './std'
 
@@ -114,6 +114,10 @@ function library(
 ) {
   const boards = items.footprints.flatMap(({ key, name }) => {
     const board = readProBoard(archive, archive.footprints.get(key)!, key, name)
+    // A footprint's edge lines (an edge connector's, say) are not a board outline, so the view fits everything.
+    const bounds = emptyBounds()
+    for (const item of board.items) shapeBounds(item.shape, bounds)
+    if (hasArea(bounds)) board.bounds = bounds
     return hasDrawing(board) ? [{ label: `Footprint · ${name}`, board }] : []
   })
   const sheets = items.symbols.map(({ key, name }) => {

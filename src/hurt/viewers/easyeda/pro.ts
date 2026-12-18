@@ -23,6 +23,8 @@ export interface ProjectInfo {
   }>
   pcbs: Array<{ uuid: string; name: string }>
   deviceSymbols?: Map<string, string>
+  // Each device's attributes (Symbol, Footprint, Name, …), for parts that name only their device.
+  devices?: Map<string, Map<string, string>>
 }
 
 export function parseProDocument(text: string): ProDocument | null {
@@ -159,14 +161,20 @@ function parseProjectInfo(text: string): ProjectInfo | null {
     }
 
     const deviceSymbols = new Map<string, string>()
+    const devices = new Map<string, Map<string, string>>()
     if (record.devices && typeof record.devices === 'object') {
       for (const [uuid, device] of Object.entries(record.devices as Record<string, unknown>)) {
-        const symbol = (device as { attributes?: { Symbol?: unknown } } | null)?.attributes?.Symbol
-        if (typeof symbol === 'string' && symbol) deviceSymbols.set(uuid, symbol)
+        const attributes = (device as { attributes?: unknown } | null)?.attributes
+        if (!attributes || typeof attributes !== 'object') continue
+        const map = new Map<string, string>()
+        for (const [key, value] of Object.entries(attributes)) if (typeof value === 'string') map.set(key, value)
+        devices.set(uuid, map)
+        const symbol = map.get('Symbol')
+        if (symbol) deviceSymbols.set(uuid, symbol)
       }
     }
 
-    return { schematics, pcbs, deviceSymbols }
+    return { schematics, pcbs, deviceSymbols, devices }
   } catch {
     return null
   }
