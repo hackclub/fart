@@ -188,7 +188,7 @@ function plan(source: FileSource) {
           const bytes = await source.read(file.path)
           const head = new Uint8Array(bytes, 0, Math.min(4096, bytes.byteLength))
           if (detectEda(head, file.ext) !== 'eagle') return bytes
-          return import('../viewers/eagle/load').then((m) => m.renderEagle(source, file))
+          return import('../viewers/eagle/load').then((m) => m.loadEagle(source, file))
         },
       })
     } else if (file.kind === 'altium' && file.ext !== 'prjpcb') {

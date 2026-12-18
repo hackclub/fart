@@ -49,7 +49,7 @@ function describe(board: Board, picked: NonNullable<Picked>) {
         detail: `${item.shape.t === 'line' && item.shape.w > 0 ? `${item.shape.w.toFixed(3).replace(/\.?0+$/, '')} mm on ` : ''}${where}`,
       }
     case 'zone':
-      return { title: 'Filled zone', detail: where }
+      return { title: item.shape.t === 'line' ? 'Zone outline' : 'Filled zone', detail: where }
     case 'text':
       return { title: part ? `Text of ${part}` : 'Text', detail: where }
     default:
@@ -131,9 +131,12 @@ export default function BoardPane({
     if (!links) return { items: [picked.item], holes: [] }
     if (scope === 'layer') {
       const island = links.island[picked.item]
+      if (island < 0) return { items: [picked.item], holes: [] }
       return { items: board.items.flatMap((_, i) => (links.island[i] === island ? [i] : [])), holes: [] }
     }
     const g = links.group[picked.item]
+    // An unfilled zone's outline isn't copper, so it joins nothing.
+    if (g < 0) return { items: [picked.item], holes: [] }
     return {
       items: board.items.flatMap((_, i) => (links.group[i] === g ? [i] : [])),
       holes: board.holes.flatMap((_, i) => (links.holeGroup[i] === g ? [i] : [])),

@@ -3,6 +3,7 @@ import { serveWorker, transferablesOf } from '../core/workers'
 import { connect } from './connect'
 import type { Board, Design } from './model'
 import { readGerbers } from './formats/gerber'
+import { readEagle } from './formats/eagle'
 
 type Files = { name: string; bytes?: ArrayBuffer; text?: string }[]
 
@@ -25,6 +26,11 @@ serveWorker({
       bytes: bytes ?? (new TextEncoder().encode(text ?? '').buffer as ArrayBuffer),
     }))
     return done({ board: readGerbers(binary, title as string), schematic: null })
+  },
+  eagle: async ({ files }, progress) => {
+    progress('Reading the Eagle files')
+    const sources = (files as Files).map(({ name, bytes, text }) => ({ name, text: text ?? decoder.decode(bytes) }))
+    return done(readEagle(sources))
   },
   connect: async ({ board }, progress) => {
     progress('Working out what is connected')
