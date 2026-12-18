@@ -70,6 +70,8 @@ export interface Part {
   y: number
   rotation: number
   bbox?: Bounds
+  // Name and value pairs the format keeps for the part (datasheet, manufacturer part number, attributes).
+  props?: [string, string][]
 }
 
 export interface Bounds {

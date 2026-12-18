@@ -94,3 +94,30 @@ export function pickSheet(sheet: Sheet, x: number, y: number, tolerance: number)
   })
   return { symbol: symbol >= 0 ? symbol : null, link: link ?? null }
 }
+
+// Where a measuring click lands: the nearest hole centre, pad centre or track end within reach, or the click itself.
+export function snapPoint(board: Board, visible: boolean[], x: number, y: number, reach: number) {
+  let best = { x, y }
+  let near = reach
+  const consider = (px: number, py: number) => {
+    const d = Math.hypot(px - x, py - y)
+    if (d < near) {
+      near = d
+      best = { x: px, y: py }
+    }
+  }
+  for (const h of board.holes) consider(h.x, h.y)
+  board.items.forEach((item) => {
+    if (!visible[item.layer]) return
+    const s = item.shape
+    if (s.t === 'circle') consider(s.x, s.y)
+    else if (s.t === 'line') {
+      consider(s.pts[0], s.pts[1])
+      consider(s.pts[s.pts.length - 2], s.pts[s.pts.length - 1])
+    } else if (item.kind === 'pad') {
+      const b = shapeBounds(s)
+      consider((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2)
+    }
+  })
+  return best
+}

@@ -247,5 +247,15 @@ export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, opti
     [],
   )
 
-  return { request, fit, zoomTo, setFlipped, world, view }
+  const zoomBy = useCallback(
+    (factor: number) => {
+      const el = canvas.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      zoomAt(rect.width / 2, rect.height / 2, factor)
+    },
+    [canvas, zoomAt],
+  )
+
+  return { request, fit, zoomTo, zoomBy, setFlipped, world, view }
 }

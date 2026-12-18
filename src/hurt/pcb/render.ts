@@ -78,6 +78,31 @@ class Surface {
     return { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) }
   }
 
+  // The measuring line and its ends, drawn over the design in screen space.
+  protected paintMeasure(points: { x: number; y: number }[], view: View, color: string) {
+    if (!points.length) return
+    const ctx = this.ctx
+    const d = this.dpr
+    ctx.setTransform(d, 0, 0, d, 0, 0)
+    ctx.globalAlpha = 1
+    ctx.globalCompositeOperation = 'source-over'
+    const screen = points.map((p) => toScreen(view, this.width, p.x, p.y))
+    ctx.strokeStyle = color
+    ctx.fillStyle = color
+    ctx.lineWidth = 2
+    if (screen.length === 2) {
+      ctx.beginPath()
+      ctx.moveTo(screen[0].x, screen[0].y)
+      ctx.lineTo(screen[1].x, screen[1].y)
+      ctx.stroke()
+    }
+    for (const p of screen) {
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  }
+
   // KiCad's check marker: a small arrow whose tip is on the problem, the same size at any zoom.
   protected paintMarkers(markers: Marker[], view: View, schematic: boolean) {
     if (!markers.length) return
@@ -145,6 +170,7 @@ export interface BoardPaint {
   // When something is selected: everything else is dimmed and these are drawn at full strength.
   selection: { layers: (CompiledLayer | null)[]; holes: CompiledHoles | null; outline: CompiledLayer | null } | null
   markers: Marker[]
+  measure?: { x: number; y: number }[]
 }
 
 export class BoardCanvas extends Surface {
@@ -241,7 +267,7 @@ export class BoardCanvas extends Surface {
     }
   }
 
-  render({ view, visible, holes, selection, markers }: BoardPaint) {
+  render({ view, visible, holes, selection, markers, measure }: BoardPaint) {
     const ctx = this.ctx
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.globalAlpha = 1
@@ -275,6 +301,7 @@ export class BoardCanvas extends Surface {
       }
     }
     this.paintMarkers(markers, view, false)
+    this.paintMeasure(measure ?? [], view, '#ffd042')
     this.painted = { ...view }
   }
 }
@@ -284,6 +311,7 @@ export interface SheetPaint {
   highlight: SheetChunk[] | null
   boxes: Bounds[]
   markers: Marker[]
+  measure?: { x: number; y: number }[]
 }
 
 export class SheetCanvas extends Surface {
@@ -318,7 +346,7 @@ export class SheetCanvas extends Surface {
     }
   }
 
-  render({ view, highlight, boxes, markers }: SheetPaint) {
+  render({ view, highlight, boxes, markers, measure }: SheetPaint) {
     const ctx = this.ctx
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.globalAlpha = 1
@@ -335,6 +363,7 @@ export class SheetCanvas extends Surface {
     for (const b of boxes) ctx.strokeRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY)
     if (highlight) this.#draw(highlight, view, world, '#ff00ff')
     this.paintMarkers(markers, view, true)
+    this.paintMeasure(measure ?? [], view, '#d70000')
     this.painted = { ...view }
   }
 }

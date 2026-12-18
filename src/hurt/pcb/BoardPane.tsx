@@ -4,16 +4,39 @@ import type { Connectivity } from './connect'
 import { connectivity } from './load'
 import { emptyBounds, hasArea, shapeBounds, type Board, type Bounds, type Marker } from './model'
 import { BOARD_BACKGROUND, layerColor, listOrder } from './palette'
-import { BoardPicker, type Picked } from './pick'
+import { BoardPicker, snapPoint, type Picked } from './pick'
+import { MeasureReadout, addMeasurePoint, type MeasurePoint } from '../ui/Measure'
 import { BoardCanvas } from './render'
 import { useStage } from './useStage'
 
 type Scope = 'layer' | 'all'
+type Side = 'layers' | 'parts' | 'nets'
+// What the selection panel describes: something clicked on the board, or a part or net chosen from the side lists.
+type Selected = Picked | { part: number } | { net: number }
+
+const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true })
+
+function mm(value: number) {
+  return `${value.toFixed(2).replace(/\.?0+$/, '')} mm`
+}
+
+function partBounds(board: Board, part: number): Bounds | null {
+  const own = board.parts[part]?.bbox
+  if (own && hasArea(own)) return own
+  const b = emptyBounds()
+  board.items.forEach((item) => item.part === part && shapeBounds(item.shape, b))
+  return hasArea(b) ? b : null
+}
 
 export interface BoardControls {
   flipped: boolean
   fills: boolean
+  measuring: boolean
+  silkscreen: boolean
 }
+
+const SILK_LAYERS = new Set(['silk', 'fab'])
+const isSilk = (layer: Board['layers'][number]) => SILK_LAYERS.has(layer.kind) || layer.name === 'Dwgs.User'
 
 interface Highlight {
   items: number[]
@@ -25,7 +48,13 @@ function partLabel(board: Board, part: number | undefined) {
   return board.parts[part]?.ref || `Part ${part + 1}`
 }
 
-function describe(board: Board, picked: NonNullable<Picked>) {
+function describe(board: Board, picked: NonNullable<Selected>) {
+  if ('net' in picked)
+    return { title: `Net ${board.nets[picked.net] ?? ''}`.trim(), detail: 'Every copper shape on this net' }
+  if ('part' in picked) {
+    const part = board.parts[picked.part]
+    return { title: partLabel(board, picked.part), detail: [part?.value, part?.footprint].filter(Boolean).join(' · ') }
+  }
   if ('hole' in picked) {
     const h = board.holes[picked.hole]
     const size = `${(h.r * 2).toFixed(2)} mm`
@@ -85,9 +114,15 @@ export default function BoardPane({
   const canvas = useRef<HTMLCanvasElement>(null)
   const [surface, setSurface] = useState<BoardCanvas | null>(null)
   const [visible, setVisible] = useState<boolean[]>(() =>
-    board.layers.map((l) => l.kind !== 'courtyard' && l.kind !== 'margin' && l.kind !== 'adhesive'),
+    board.layers.map(
+      (l) =>
+        l.kind !== 'courtyard' && l.kind !== 'margin' && l.kind !== 'adhesive' && (controls.silkscreen || !isSilk(l)),
+    ),
   )
-  const [picked, setPicked] = useState<Picked>(null)
+  const [picked, setPicked] = useState<Selected>(null)
+  const [side, setSide] = useState<Side>('layers')
+  const [filter, setFilter] = useState('')
+  const [points, setPoints] = useState<MeasurePoint[]>([])
   const [scope, setScope] = useState<Scope>('all')
   const [links, setLinks] = useState<Connectivity | null>(null)
   const compiled = useMemo<CompiledBoard>(() => compileBoard(board), [board])
@@ -128,6 +163,16 @@ export default function BoardPane({
       }
     }
     if (!picked) return null
+    if ('part' in picked)
+      return {
+        items: board.items.flatMap((it, i) => (it.part === picked.part ? [i] : [])),
+        holes: board.holes.flatMap((h, i) => (h.part === picked.part ? [i] : [])),
+      }
+    if ('net' in picked)
+      return {
+        items: board.items.flatMap((it, i) => (it.net === picked.net ? [i] : [])),
+        holes: board.holes.flatMap((h, i) => (h.net === picked.net ? [i] : [])),
+      }
     if ('hole' in picked) {
       const g = links?.holeGroup[picked.hole] ?? -1
       if (g < 0 || !links) return { items: [], holes: [picked.hole] }
@@ -192,11 +237,15 @@ export default function BoardPane({
     draw: (view) => {
       if (!surface) return
       surface.compiled = noZones ?? compiled
-      surface.render({ view, visible, holes: showHoles, selection, markers })
+      surface.render({ view, visible, holes: showHoles, selection, markers, measure: points })
     },
     onClick: (sx, sy, view) => {
       const p = stage.world(sx, sy)
       if (!p) return
+      if (controls.measuring) {
+        setPoints((current) => addMeasurePoint(current, snapPoint(board, visible, p.x, p.y, 8 / view.zoom)))
+        return
+      }
       const hit = picker.pick(p.x, p.y, 4 / view.zoom, visible, view.flipped, showHoles)
       const shown = hit && 'item' in hit && !controls.fills && board.items[hit.item].kind === 'zone' ? null : hit
       setPicked(shown)
@@ -206,7 +255,18 @@ export default function BoardPane({
     },
   })
 
-  useEffect(() => stage.request(), [stage, visible, selection, showHoles, noZones, surface, markers])
+  useEffect(() => stage.request(), [stage, visible, selection, showHoles, noZones, surface, markers, points])
+  useEffect(() => {
+    if (!controls.measuring) setPoints([])
+  }, [controls.measuring])
+  const silkFirst = useRef(true)
+  useEffect(() => {
+    if (silkFirst.current) {
+      silkFirst.current = false
+      return
+    }
+    setVisible((v) => v.map((on, i) => (isSilk(board.layers[i]) ? controls.silkscreen : on)))
+  }, [controls.silkscreen, board])
   useEffect(() => {
     if (focus && surface) stage.zoomTo({ minX: focus.x - 2, minY: focus.y - 2, maxX: focus.x + 2, maxY: focus.y + 2 })
   }, [stage, focus, surface])
@@ -266,55 +326,169 @@ export default function BoardPane({
     picked &&
     (('hole' in picked && board.holes[picked.hole].plated) ||
       ('item' in picked && board.layers[board.items[picked.item].layer].kind === 'copper'))
+  const netPick = picked !== null && 'net' in picked
+  // The part behind what is selected, for its details card.
+  const cardPart =
+    picked === null || 'net' in picked
+      ? undefined
+      : 'part' in picked
+        ? picked.part
+        : 'item' in picked
+          ? board.items[picked.item].part
+          : board.holes[picked.hole].part
+
+  const query = filter.trim().toLowerCase()
+  const partRows = useMemo(
+    () =>
+      board.parts
+        .map((part, index) => ({ part, index }))
+        .filter(({ part }) => part.ref || part.value)
+        .sort((a, b) => natural(a.part.ref, b.part.ref)),
+    [board],
+  )
+  const netRows = useMemo(() => {
+    const counts = new Array<number>(board.nets.length).fill(0)
+    for (const item of board.items) if (item.net !== undefined) counts[item.net]++
+    return board.nets
+      .map((name, index) => ({ name, index, count: counts[index] }))
+      .filter((n) => n.name && n.count > 0)
+      .sort((a, b) => natural(a.name, b.name))
+  }, [board])
+  const choosePart = (index: number) => {
+    setPicked({ part: index })
+    onPickPart?.(index)
+    const b = partBounds(board, index)
+    if (b) stage.zoomTo(b)
+  }
 
   return (
     <div className="hurt-pcb__body">
-      <aside className="hurt-pcb__side" aria-label="Layers">
-        <div className="hurt-pcb__presets">
-          <button type="button" onClick={() => only(() => true)}>
-            All
-          </button>
-          <button
-            type="button"
-            onClick={() => only((i) => board.layers[i].side !== 'bottom' && board.layers[i].kind !== 'courtyard')}
-          >
-            Front
-          </button>
-          <button
-            type="button"
-            onClick={() => only((i) => board.layers[i].side !== 'top' && board.layers[i].kind !== 'courtyard')}
-          >
-            Back
-          </button>
-          <button type="button" onClick={() => only((i) => ['copper', 'edge'].includes(board.layers[i].kind))}>
-            Copper
-          </button>
+      <aside className="hurt-pcb__side" aria-label="Board">
+        <div className="hurt-pcb__tabs" role="tablist">
+          {(['layers', 'parts', 'nets'] as const).map((tab) =>
+            tab === 'parts' && partRows.length === 0 ? null : tab === 'nets' && netRows.length === 0 ? null : (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={side === tab}
+                onClick={() => {
+                  setSide(tab)
+                  setFilter('')
+                }}
+              >
+                {tab === 'layers' ? 'Layers' : tab === 'parts' ? `Parts ${partRows.length}` : `Nets ${netRows.length}`}
+              </button>
+            ),
+          )}
         </div>
-        {order.map((index) => {
-          const layer = board.layers[index]
-          const { color } = layerColor(layer)
-          const count = compiled.layers[index]?.count ?? 0
-          return (
-            <label key={index} className={count ? 'hurt-pcb__layer' : 'hurt-pcb__layer is-empty'}>
-              <input type="checkbox" checked={visible[index]} onChange={() => toggle(index)} />
-              <span className="hurt-pcb__swatch" style={{ background: color }} />
-              <span className="hurt-pcb__layer-text">
-                <span>{layer.name}</span>
-                {layer.label && layer.label !== layer.name && <span className="hurt-pcb__file">{layer.label}</span>}
-              </span>
-            </label>
-          )
-        })}
+        {side === 'layers' ? (
+          <>
+            <div className="hurt-pcb__presets">
+              <button type="button" onClick={() => only(() => true)}>
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => only((i) => board.layers[i].side !== 'bottom' && board.layers[i].kind !== 'courtyard')}
+              >
+                Front
+              </button>
+              <button
+                type="button"
+                onClick={() => only((i) => board.layers[i].side !== 'top' && board.layers[i].kind !== 'courtyard')}
+              >
+                Back
+              </button>
+              <button type="button" onClick={() => only((i) => ['copper', 'edge'].includes(board.layers[i].kind))}>
+                Copper
+              </button>
+            </div>
+            {order.map((index) => {
+              const layer = board.layers[index]
+              const { color } = layerColor(layer)
+              const count = compiled.layers[index]?.count ?? 0
+              return (
+                <label key={index} className={count ? 'hurt-pcb__layer' : 'hurt-pcb__layer is-empty'}>
+                  <input type="checkbox" checked={visible[index]} onChange={() => toggle(index)} />
+                  <span className="hurt-pcb__swatch" style={{ background: color }} />
+                  <span className="hurt-pcb__layer-text">
+                    <span>{layer.name}</span>
+                    {layer.label && layer.label !== layer.name && <span className="hurt-pcb__file">{layer.label}</span>}
+                  </span>
+                </label>
+              )
+            })}
+          </>
+        ) : (
+          <>
+            <input
+              className="hurt-pcb__filter"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder={side === 'parts' ? 'Filter parts' : 'Filter nets'}
+              aria-label={side === 'parts' ? 'Filter parts' : 'Filter nets'}
+            />
+            <ul className="hurt-pcb__list">
+              {side === 'parts'
+                ? partRows
+                    .filter(
+                      ({ part }) =>
+                        !query || [part.ref, part.value, part.footprint].some((t) => t?.toLowerCase().includes(query)),
+                    )
+                    .map(({ part, index }) => (
+                      <li key={index}>
+                        <button
+                          type="button"
+                          aria-pressed={picked !== null && 'part' in picked && picked.part === index}
+                          onClick={() => choosePart(index)}
+                        >
+                          <span>{part.ref || '—'}</span>
+                          <span>
+                            {part.value}
+                            {part.side === 'bottom' ? ' · bottom' : ''}
+                          </span>
+                        </button>
+                      </li>
+                    ))
+                : netRows
+                    .filter((n) => !query || n.name.toLowerCase().includes(query))
+                    .map((n) => (
+                      <li key={n.index}>
+                        <button
+                          type="button"
+                          aria-pressed={picked !== null && 'net' in picked && picked.net === n.index}
+                          onClick={() => setPicked({ net: n.index })}
+                        >
+                          <span>{n.name}</span>
+                          <span>{n.count}</span>
+                        </button>
+                      </li>
+                    ))}
+            </ul>
+          </>
+        )}
       </aside>
       <div className="hurt-pcb__stage">
         <canvas ref={canvas} className="hurt-pcb__canvas" />
         <div className="hurt-pcb__corner">
+          <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1 / 1.5)} aria-label="Zoom out">
+            −
+          </button>
+          <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1.5)} aria-label="Zoom in">
+            +
+          </button>
           <button type="button" className="hurt-pcb__chip" onClick={stage.fit} title="Fit the board">
             Fit
           </button>
         </div>
+        {controls.measuring && (
+          <div className="hurt-pcb__readout">
+            <MeasureReadout points={points} pxPerMm={1} subject="board" />
+          </div>
+        )}
         {info && (
-          <div className="hurt-pcb__info" role="status">
+          <div className="hurt-pcb__info" role="region" aria-label="Selection">
             <div className="hurt-pcb__info-head">
               <div>
                 <strong>{info.title}</strong>
@@ -329,23 +503,25 @@ export default function BoardPane({
                 ×
               </button>
             </div>
-            {connected && connected.nets.length > 0 && (
+            {connected && connected.nets.length > 0 && copperPick && (
               <p className={connected.nets.length > 1 ? 'hurt-pcb__nets is-warn' : 'hurt-pcb__nets'}>
                 {connected.nets.length > 1 ? 'Nets joined here: ' : 'Net '}
                 {connected.nets.join(', ')}
               </p>
             )}
-            {copperPick && (
+            {(copperPick || netPick) && (
               <>
-                <div className="hurt-pcb__scope" role="group" aria-label="Connected on">
-                  <button type="button" aria-pressed={scope === 'layer'} onClick={() => setScope('layer')}>
-                    This layer
-                  </button>
-                  <button type="button" aria-pressed={scope === 'all'} onClick={() => setScope('all')}>
-                    All layers
-                  </button>
-                </div>
-                {!links ? (
+                {!netPick && (
+                  <div className="hurt-pcb__scope" role="group" aria-label="Connected on">
+                    <button type="button" aria-pressed={scope === 'layer'} onClick={() => setScope('layer')}>
+                      This layer
+                    </button>
+                    <button type="button" aria-pressed={scope === 'all'} onClick={() => setScope('all')}>
+                      All layers
+                    </button>
+                  </div>
+                )}
+                {!links && !netPick ? (
                   <p className="hurt-pcb__muted">Working out what is connected…</p>
                 ) : connected ? (
                   <>
@@ -392,9 +568,47 @@ export default function BoardPane({
                 ) : null}
               </>
             )}
+            {cardPart !== undefined && <PartCard board={board} part={cardPart} />}
           </div>
         )}
       </div>
     </div>
+  )
+}
+
+function PartCard({ board, part }: { board: Board; part: number }) {
+  const p = board.parts[part]
+  if (!p) return null
+  const rows: [string, string][] = [
+    ['Reference', p.ref],
+    ['Value', p.value ?? ''],
+    ['Footprint', p.footprint ?? ''],
+    ['Side', p.side === 'bottom' ? 'Bottom' : 'Top'],
+    ['Position', `${mm(p.x)}, ${mm(p.y)}`],
+    ['Rotation', `${Number(p.rotation.toFixed(2))}°`],
+    ...(p.props ?? []),
+  ]
+  return (
+    <>
+      <p className="hurt-pcb__label">Part</p>
+      <dl className="hurt-pcb__props">
+        {rows
+          .filter(([, value]) => value)
+          .map(([key, value], i) => (
+            <div key={`${key}-${i}`}>
+              <dt>{key}</dt>
+              <dd>
+                {/^https?:\/\//.test(value) ? (
+                  <a href={value} target="_blank" rel="noopener noreferrer">
+                    {value}
+                  </a>
+                ) : (
+                  value
+                )}
+              </dd>
+            </div>
+          ))}
+      </dl>
+    </>
   )
 }

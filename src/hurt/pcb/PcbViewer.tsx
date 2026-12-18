@@ -1,8 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react'
-import { TextToggle, ToolDivider, Toolbar } from '../ui/parts'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import { TextToggle, ToolButton, ToolDivider, Toolbar } from '../ui/parts'
 import type { Design, Marker } from './model'
 import BoardPane, { type FocusPoint } from './BoardPane'
 import SheetPane from './SheetPane'
+import { Loading } from '../ui/parts'
+
+const Board3D = lazy(() => import('./Board3D'))
 
 function boardMeta(design: Design) {
   const board = design.board
@@ -68,13 +71,16 @@ export default function PcbViewer({
 }) {
   const hasBoard = Boolean(design.board && design.board.items.length + design.board.holes.length > 0)
   const hasSchematic = Boolean(design.schematic?.sheets.length)
-  const [tab, setTab] = useState<'board' | 'schematic'>(
+  const [tab, setTab] = useState<'board' | 'schematic' | '3d'>(
     initial === 'schematic' && hasSchematic ? 'schematic' : hasBoard ? 'board' : 'schematic',
   )
   const [flipped, setFlipped] = useState(false)
   const [fills, setFills] = useState(true)
   const [sheet, setSheet] = useState(initialSheet ?? 0)
   const [point, setPoint] = useState<FocusPoint | null>(null)
+  const [measuring, setMeasuring] = useState(false)
+  const [silkscreen, setSilkscreen] = useState(true)
+  const hasSilk = Boolean(design.board?.layers.some((l) => l.kind === 'silk'))
 
   useEffect(() => {
     if (!focus) return
@@ -88,7 +94,14 @@ export default function PcbViewer({
     setPoint({ x: focus.x, y: focus.y, n: focus.n })
   }, [focus, design])
 
-  const showing = tab === 'board' && hasBoard ? 'board' : hasSchematic ? 'schematic' : 'board'
+  const showing =
+    (tab === 'board' || tab === '3d') && hasBoard
+      ? tab
+      : tab === 'schematic' && hasSchematic
+        ? 'schematic'
+        : hasBoard
+          ? 'board'
+          : 'schematic'
   const notes = [...(design.board?.notes ?? []), ...(design.schematic?.notes ?? [])]
   const hasZones = Boolean(design.board?.items.some((i) => i.kind === 'zone'))
 
@@ -96,16 +109,21 @@ export default function PcbViewer({
     <div className="hurt-pcb">
       <Toolbar
         title={title}
-        meta={[meta, showing === 'board' ? boardMeta(design) : sheetMeta(design)].filter(Boolean).join(' · ')}
+        meta={[meta, showing === 'schematic' ? sheetMeta(design) : boardMeta(design)].filter(Boolean).join(' · ')}
       >
-        {hasBoard && hasSchematic && (
+        {hasBoard && (
           <>
             <TextToggle active={showing === 'board'} onClick={() => setTab('board')}>
               Board
             </TextToggle>
-            <TextToggle active={showing === 'schematic'} onClick={() => setTab('schematic')}>
-              Schematic
+            <TextToggle active={showing === '3d'} onClick={() => setTab('3d')}>
+              3D
             </TextToggle>
+            {hasSchematic && (
+              <TextToggle active={showing === 'schematic'} onClick={() => setTab('schematic')}>
+                Schematic
+              </TextToggle>
+            )}
             <ToolDivider />
           </>
         )}
@@ -117,12 +135,20 @@ export default function PcbViewer({
             <TextToggle active={flipped} onClick={() => setFlipped(true)}>
               Bottom
             </TextToggle>
+            {hasSilk && (
+              <TextToggle active={silkscreen} onClick={() => setSilkscreen(!silkscreen)}>
+                Silkscreen
+              </TextToggle>
+            )}
             {hasZones && (
               <TextToggle active={fills} onClick={() => setFills(!fills)}>
                 Fills
               </TextToggle>
             )}
           </>
+        )}
+        {showing !== '3d' && (
+          <ToolButton icon="ruler" label="Measure" active={measuring} onClick={() => setMeasuring(!measuring)} />
         )}
         {tools}
       </Toolbar>
@@ -134,10 +160,14 @@ export default function PcbViewer({
         </ul>
       )}
       <div className="hurt-pcb__main">
-        {showing === 'board' && design.board ? (
+        {showing === '3d' && design.board ? (
+          <Suspense fallback={<Loading message="Loading the 3D view" />}>
+            <Board3D board={design.board} />
+          </Suspense>
+        ) : showing === 'board' && design.board ? (
           <BoardPane
             board={design.board}
-            controls={{ flipped, fills }}
+            controls={{ flipped, fills, measuring, silkscreen }}
             markers={markers?.board}
             focus={focus?.page === 'board' ? point : null}
             selectedParts={selectedParts}
@@ -155,6 +185,7 @@ export default function PcbViewer({
               markers?.sheets[design.schematic.sheets[Math.min(sheet, design.schematic.sheets.length - 1)]?.path]
             }
             focus={focus && focus.page !== 'board' ? point : null}
+            measuring={measuring}
           />
         ) : (
           <div className="hurt-state">

@@ -209,6 +209,30 @@ class TaggingBoardPainter extends BoardPainter {
     }
 }
 
+function footprintProps(fp: board_items.Footprint): [string, string][] {
+    const props: [string, string][] = [];
+    for (const [name, prop] of Object.entries(fp.properties ?? {})) {
+        if (
+            name === "Reference" ||
+            name === "Value" ||
+            name.startsWith("ki_") ||
+            !prop?.value
+        )
+            continue;
+        if (/^\$\{[^}]+\}$/.test(prop.value.trim())) continue;
+        props.push([name, prop.value]);
+    }
+    if (fp.descr && !props.some(([name]) => name === "Description"))
+        props.push(["Description", fp.descr]);
+    const attr = fp.attr;
+    const type = attr?.smd ? "SMD" : attr?.through_hole ? "Through hole" : "";
+    if (type) props.push(["Type", type]);
+    if (attr?.exclude_from_bom) props.push(["Excluded from BOM", "yes"]);
+    if (attr?.board_only) props.push(["Board only", "yes"]);
+    props.push(["Pads", String(fp.pads.length)]);
+    return props;
+}
+
 function readBoard(pcb: KicadPCB, title: string): Board {
     const gfx = new Recorder();
     const layerSet = new BoardLayerSet(pcb, theme.board);
@@ -266,6 +290,7 @@ function readBoard(pcb: KicadPCB, title: string): Board {
             x: fp.at.position.x,
             y: fp.at.position.y,
             rotation: fp.at.rotation ?? 0,
+            props: footprintProps(fp),
             bbox: bbox
                 ? { minX: bbox.x, minY: bbox.y, maxX: bbox.x2, maxY: bbox.y2 }
                 : undefined,

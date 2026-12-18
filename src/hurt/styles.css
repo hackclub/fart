@@ -754,3 +754,18 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-pcb__props dt { color: var(--color-grey-3); font-size: 0.75rem; overflow: hidden; text-overflow: ellipsis; }
 .hurt-pcb__props dd { margin: 0; word-break: break-word; }
 .hurt-pcb__notes { margin: 0; padding: 0.3rem 0.8rem 0.3rem 1.8rem; font-size: 0.75rem; color: var(--color-warn); border-bottom: var(--border-hair) solid var(--hurt-line); }
+.hurt-pcb__tabs { display: flex; gap: 0; margin: 0 0.6rem 0.5rem; border: var(--border-hair) solid var(--hurt-line); }
+.hurt-pcb__tabs button { flex: 1 1 0; font: inherit; font-size: 0.75rem; padding: 0.25rem 0.3rem; border: 0; background: transparent; color: var(--color-grey-3); cursor: pointer; white-space: nowrap; }
+.hurt-pcb__tabs button + button { border-left: var(--border-hair) solid var(--hurt-line); }
+.hurt-pcb__tabs button[aria-selected='true'] { background: var(--panel-wash); color: var(--color-bone); font-weight: 600; }
+.hurt-pcb__filter { display: block; width: calc(100% - 1.2rem); margin: 0 0.6rem 0.4rem; font: inherit; font-size: 0.8125rem; padding: 0.25rem 0.4rem; border: var(--border-hair) solid var(--hurt-line); background: transparent; color: var(--color-bone); }
+.hurt-pcb__list { list-style: none; margin: 0; padding: 0; }
+.hurt-pcb__list button { display: flex; justify-content: space-between; gap: 0.6rem; width: 100%; font: inherit; font-size: 0.8125rem; padding: 0.2rem 0.6rem; border: 0; background: transparent; color: var(--color-bone); cursor: pointer; text-align: left; }
+.hurt-pcb__list button:hover, .hurt-pcb__list button[aria-pressed='true'] { background: var(--panel-wash); }
+.hurt-pcb__list button span:first-child { white-space: nowrap; }
+.hurt-pcb__list button span:last-child { color: var(--color-grey-3); font-size: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hurt-pcb__readout { position: absolute; left: 50%; top: 0.5rem; transform: translateX(-50%); pointer-events: none; }
+.hurt-pcb__readout .hurt-gerber__readout { position: static; }
+.hurt-pcb__hint.is-dark { color: #b7c0cc; }
+select.hurt-pcb__chip { appearance: none; padding-right: 0.45rem; }
+.hurt-pcb__chip[aria-pressed='false'] { opacity: 0.6; }

@@ -6,6 +6,7 @@ import { SCHEMATIC_BACKGROUND } from './palette'
 import { pickSheet } from './pick'
 import { SheetCanvas } from './render'
 import { useStage } from './useStage'
+import { MeasureReadout, addMeasurePoint, type MeasurePoint } from '../ui/Measure'
 
 const NO_MARKERS: Marker[] = []
 
@@ -40,24 +41,39 @@ export default function SheetPane({
   onSheet,
   markers = NO_MARKERS,
   focus,
+  measuring = false,
 }: {
   schematic: Schematic
   sheet: number
   onSheet: (index: number) => void
   markers?: Marker[]
   focus?: FocusPoint | null
+  measuring?: boolean
 }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const current = schematic.sheets[sheet]
   const chunks = useMemo(() => compileSheet(current), [current])
   const [surface, setSurface] = useState<SheetCanvas | null>(null)
   const [symbol, setSymbol] = useState<number | null>(null)
+  const [side, setSide] = useState<'sheets' | 'symbols'>(schematic.sheets.length > 1 ? 'sheets' : 'symbols')
+  const [filter, setFilter] = useState('')
+  const [points, setPoints] = useState<MeasurePoint[]>([])
+  // A symbol chosen from the list on another sheet, selected once that sheet is drawn.
+  const pending = useRef<number | null>(null)
+  const zoomTarget = useRef<number | null>(null)
 
   useEffect(() => {
     if (!canvas.current) return
     setSurface(new SheetCanvas(canvas.current, chunks))
-    setSymbol(null)
+    zoomTarget.current = pending.current
+    setSymbol(pending.current)
+    pending.current = null
+    setPoints([])
   }, [chunks])
+
+  useEffect(() => {
+    if (!measuring) setPoints([])
+  }, [measuring])
 
   const bounds = useMemo<Bounds>(() => {
     if (current.paper) return { minX: 0, minY: 0, maxX: current.paper.width, maxY: current.paper.height }
@@ -74,10 +90,15 @@ export default function SheetPane({
     bounds,
     flipped: false,
     background: SCHEMATIC_BACKGROUND,
-    draw: (view) => surface?.render({ view, highlight: null, boxes: selected ? [selected.bbox] : [], markers }),
+    draw: (view) =>
+      surface?.render({ view, highlight: null, boxes: selected ? [selected.bbox] : [], markers, measure: points }),
     onClick: (sx, sy, view) => {
       const p = stage.world(sx, sy)
       if (!p) return
+      if (measuring) {
+        setPoints((current) => addMeasurePoint(current, p))
+        return
+      }
       const hit = pickSheet(current, p.x, p.y, 2 / view.zoom)
       if (hit.link && !hit.symbol) return onSheet(hit.link.sheet)
       setSymbol(hit.symbol)
@@ -86,19 +107,50 @@ export default function SheetPane({
 
   useEffect(() => {
     if (!surface) return
+    const chosen = zoomTarget.current !== null ? current.symbols[zoomTarget.current] : null
+    zoomTarget.current = null
     if (focus) stage.zoomTo({ minX: focus.x - 10, minY: focus.y - 10, maxX: focus.x + 10, maxY: focus.y + 10 })
+    else if (chosen && hasArea(chosen.bbox)) stage.zoomTo(chosen.bbox, 0.35)
     else stage.fit()
   }, [stage, surface, focus])
-  useEffect(() => stage.request(), [stage, selected, markers])
+  useEffect(() => stage.request(), [stage, selected, markers, points])
 
   const order = useMemo(() => treeOrder(schematic), [schematic])
+  const query = filter.trim().toLowerCase()
+  const symbolRows = useMemo(
+    () =>
+      schematic.sheets
+        .flatMap((s, sheetIndex) => s.symbols.map((sym, index) => ({ sym, index, sheetIndex })))
+        .filter(({ sym }) => sym.ref && !sym.ref.startsWith('#'))
+        .sort((a, b) => a.sym.ref.localeCompare(b.sym.ref, undefined, { numeric: true })),
+    [schematic],
+  )
+  const chooseSymbol = (sheetIndex: number, index: number) => {
+    if (sheetIndex === sheet) {
+      setSymbol(index)
+      const b = current.symbols[index]?.bbox
+      if (b && hasArea(b)) stage.zoomTo(b, 0.35)
+      return
+    }
+    pending.current = index
+    onSheet(sheetIndex)
+  }
 
   return (
     <div className="hurt-pcb__body">
-      {schematic.sheets.length > 1 && (
-        <aside className="hurt-pcb__side" aria-label="Sheets">
-          <p className="hurt-pcb__label">Sheets</p>
-          {order.map((i) => (
+      <aside className="hurt-pcb__side" aria-label="Schematic">
+        <div className="hurt-pcb__tabs" role="tablist">
+          {schematic.sheets.length > 1 && (
+            <button type="button" role="tab" aria-selected={side === 'sheets'} onClick={() => setSide('sheets')}>
+              Sheets {schematic.sheets.length}
+            </button>
+          )}
+          <button type="button" role="tab" aria-selected={side === 'symbols'} onClick={() => setSide('symbols')}>
+            Symbols {symbolRows.length}
+          </button>
+        </div>
+        {side === 'sheets' && schematic.sheets.length > 1 ? (
+          order.map((i) => (
             <button
               key={i}
               type="button"
@@ -108,9 +160,38 @@ export default function SheetPane({
             >
               {schematic.sheets[i].name}
             </button>
-          ))}
-        </aside>
-      )}
+          ))
+        ) : (
+          <>
+            <input
+              className="hurt-pcb__filter"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter symbols"
+              aria-label="Filter symbols"
+            />
+            <ul className="hurt-pcb__list">
+              {symbolRows
+                .filter(({ sym }) => !query || [sym.ref, sym.value].some((t) => t?.toLowerCase().includes(query)))
+                .map(({ sym, index, sheetIndex }) => (
+                  <li key={`${sheetIndex}-${index}`}>
+                    <button
+                      type="button"
+                      aria-pressed={sheetIndex === sheet && symbol === index}
+                      onClick={() => chooseSymbol(sheetIndex, index)}
+                    >
+                      <span>{sym.ref}</span>
+                      <span>
+                        {sym.value}
+                        {schematic.sheets.length > 1 ? ` · ${schematic.sheets[sheetIndex].name}` : ''}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+            </ul>
+          </>
+        )}
+      </aside>
       <div className="hurt-pcb__stage is-light">
         <canvas ref={canvas} className="hurt-pcb__canvas" />
         <div className="hurt-pcb__corner">
@@ -119,13 +200,26 @@ export default function SheetPane({
               Up to {schematic.sheets[current.parent].name}
             </button>
           )}
+          <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1 / 1.5)} aria-label="Zoom out">
+            −
+          </button>
+          <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1.5)} aria-label="Zoom in">
+            +
+          </button>
           <button type="button" className="hurt-pcb__chip" onClick={stage.fit} title="Fit the sheet">
             Fit
           </button>
         </div>
-        {current.links.length > 0 && !selected && <p className="hurt-pcb__hint">Click a sheet box to open it.</p>}
+        {measuring && (
+          <div className="hurt-pcb__readout">
+            <MeasureReadout points={points} pxPerMm={1} subject="sheet" />
+          </div>
+        )}
+        {current.links.length > 0 && !selected && !measuring && (
+          <p className="hurt-pcb__hint">Click a sheet box to open it.</p>
+        )}
         {selected && (
-          <div className="hurt-pcb__info" role="status">
+          <div className="hurt-pcb__info" role="region" aria-label="Selection">
             <div className="hurt-pcb__info-head">
               <div>
                 <strong>{selected.ref || 'Symbol'}</strong>
