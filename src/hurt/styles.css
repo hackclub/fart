@@ -581,9 +581,9 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 
 /* --- Interactive BOMs and web pages -------------------------------------- */
 
-.hurt-ibom { outline: none; container-type: inline-size; }
-.hurt-ibom__body { flex: 1 1 auto; display: grid; grid-template-columns: minmax(20rem, 42%) minmax(0, 1fr); min-height: 0; }
-.hurt-ibom__list { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); }
+.hurt-ibom { outline: none; }
+.hurt-ibom__list { order: -1; flex: none; width: min(28rem, 36%); display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); }
+.hurt-ibom__list[hidden] { display: none; }
 .hurt-ibom__filter { display: flex; align-items: center; gap: 0.4rem; margin: 0.5rem; padding: 0 0.5rem; border: var(--border-hair) solid var(--hurt-line); background: var(--color-ink); color: var(--color-grey-3); }
 .hurt-ibom__filter:focus-within { border-color: var(--color-bone); }
 .hurt-ibom__filter input { flex: 1 1 auto; min-width: 0; padding: 0.4rem 0; background: transparent; border: 0; color: var(--color-bone); font: inherit; font-weight: 400; }
@@ -599,22 +599,6 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-ibom__table .hurt-ibom__refs { min-width: 8rem; max-width: 16rem; white-space: normal; overflow-wrap: break-word; color: var(--color-bone); }
 .hurt-ibom__excluded { flex: none; margin: 0; padding: 0.5rem 0.75rem; border-top: var(--border-hair) solid var(--hurt-line); font-weight: 400; color: var(--color-grey-3); overflow-wrap: anywhere; max-height: 5.5rem; overflow: auto; }
 .hurt-ibom__excluded span { color: var(--color-grey-2); }
-.hurt-ibom__boards { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.hurt-ibom__stages { flex: 1 1 auto; display: flex; min-width: 0; min-height: 0; }
-.hurt-ibom__stages.is-stacked { flex-direction: column; }
-.hurt-ibom__stage { position: relative; flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.hurt-ibom__stage + .hurt-ibom__stage { border-left: var(--border-hair) solid var(--hurt-line); }
-.hurt-ibom__stages.is-stacked .hurt-ibom__stage + .hurt-ibom__stage { border-left: 0; border-top: var(--border-hair) solid var(--hurt-line); }
-.hurt-ibom__side { position: absolute; z-index: 1; top: 0.5rem; left: 0.6rem; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-grey-3); pointer-events: none; }
-.hurt-ibom__overlay { pointer-events: none; overflow: visible; }
-.hurt-ibom__overlay .hl-box { fill: color-mix(in srgb, var(--color-ok) 18%, transparent); stroke: var(--color-ok); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
-.hurt-ibom__overlay .hl-pad { fill: var(--color-ok); stroke: none; }
-.hurt-ibom__overlay .hl-pad.pin1 { fill: var(--color-warn); }
-.hurt-ibom__overlay .is-selected .hl-box { fill: color-mix(in srgb, var(--color-ok) 30%, transparent); stroke-width: 2.5px; }
-@container (max-width: 760px) {
-  .hurt-ibom__body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 40%) minmax(0, 1fr); }
-  .hurt-ibom__list { border-right: 0; border-bottom: var(--border-hair) solid var(--hurt-line); }
-}
 
 .hurt-html__frame { flex: 1 1 auto; display: block; width: 100%; min-height: 0; border: 0; background: var(--hurt-sheet); }
 .hurt-html .hurt-note a { color: var(--color-paper); text-underline-offset: 0.2em; }
@@ -725,6 +709,8 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 
 .hurt-pcb { position: relative; }
 .hurt-pcb__main { flex: 1 1 0; min-height: 0; display: flex; }
+.hurt-pcb__panel { flex: none; width: 26rem; max-width: 45%; min-height: 0; display: flex; flex-direction: column; border-left: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); }
+.hurt-pcb__panel[hidden] { display: none; }
 .hurt-pcb__body { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; }
 .hurt-pcb__side { width: 13.5rem; flex: none; overflow: auto; border-right: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); padding: 0.4rem 0; }
 .hurt-pcb__presets { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.2rem 0.6rem 0.5rem; }

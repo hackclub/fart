@@ -70,11 +70,17 @@ export default function BoardPane({
   controls,
   markers = NO_MARKERS,
   focus,
+  selectedParts,
+  onPickPart,
 }: {
   board: Board
   controls: BoardControls
   markers?: Marker[]
   focus?: FocusPoint | null
+  // Parts chosen outside the board, such as from a BOM table, drawn as the selection until something is clicked.
+  selectedParts?: number[] | null
+  // Called with the part of whatever is clicked on the board, or null.
+  onPickPart?: (part: number | null) => void
 }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [surface, setSurface] = useState<BoardCanvas | null>(null)
@@ -109,7 +115,18 @@ export default function BoardPane({
     [board, visible],
   )
 
+  useEffect(() => {
+    if (selectedParts) setPicked(null)
+  }, [selectedParts])
+
   const highlight = useMemo<Highlight | null>(() => {
+    if (!picked && selectedParts?.length) {
+      const chosen = new Set(selectedParts)
+      return {
+        items: board.items.flatMap((it, i) => (it.part !== undefined && chosen.has(it.part) ? [i] : [])),
+        holes: board.holes.flatMap((h, i) => (h.part !== undefined && chosen.has(h.part) ? [i] : [])),
+      }
+    }
     if (!picked) return null
     if ('hole' in picked) {
       const g = links?.holeGroup[picked.hole] ?? -1
@@ -141,7 +158,7 @@ export default function BoardPane({
       items: board.items.flatMap((_, i) => (links.group[i] === g ? [i] : [])),
       holes: board.holes.flatMap((_, i) => (links.holeGroup[i] === g ? [i] : [])),
     }
-  }, [picked, links, scope, board])
+  }, [picked, links, scope, board, selectedParts])
 
   const selection = useMemo(() => {
     if (!highlight) return null
@@ -181,8 +198,11 @@ export default function BoardPane({
       const p = stage.world(sx, sy)
       if (!p) return
       const hit = picker.pick(p.x, p.y, 4 / view.zoom, visible, view.flipped, showHoles)
-      if (hit && 'item' in hit && !controls.fills && board.items[hit.item].kind === 'zone') return setPicked(null)
-      setPicked(hit)
+      const shown = hit && 'item' in hit && !controls.fills && board.items[hit.item].kind === 'zone' ? null : hit
+      setPicked(shown)
+      onPickPart?.(
+        shown ? (('item' in shown ? board.items[shown.item].part : board.holes[shown.hole].part) ?? null) : null,
+      )
     },
   })
 
@@ -209,10 +229,14 @@ export default function BoardPane({
       if (item.net !== undefined) nets.add(board.nets[item.net])
       layers.add(item.layer)
       if (item.kind === 'track') tracks++
-      if (item.part !== undefined && item.pad !== undefined && board.layers[item.layer].kind === 'copper') {
+      if (
+        item.part !== undefined &&
+        (item.pad !== undefined || item.kind === 'pad') &&
+        board.layers[item.layer].kind === 'copper'
+      ) {
         const ref = partLabel(board, item.part)
         const entry = pins.get(ref) ?? { part: item.part, pads: new Set<string>() }
-        entry.pads.add(item.pad)
+        if (item.pad !== undefined) entry.pads.add(item.pad)
         pins.set(ref, entry)
       }
     }
@@ -221,10 +245,10 @@ export default function BoardPane({
       const hole = board.holes[h]
       if (hole.via) vias++
       if (hole.net !== undefined) nets.add(board.nets[hole.net])
-      if (hole.part !== undefined && hole.pad !== undefined) {
+      if (hole.part !== undefined && (hole.pad !== undefined || hole.plated)) {
         const ref = partLabel(board, hole.part)
         const entry = pins.get(ref) ?? { part: hole.part, pads: new Set<string>() }
-        entry.pads.add(hole.pad)
+        if (hole.pad !== undefined) entry.pads.add(hole.pad)
         pins.set(ref, entry)
       }
     }
@@ -271,7 +295,7 @@ export default function BoardPane({
           const { color } = layerColor(layer)
           const count = compiled.layers[index]?.count ?? 0
           return (
-            <label key={layer.name} className={count ? 'hurt-pcb__layer' : 'hurt-pcb__layer is-empty'}>
+            <label key={index} className={count ? 'hurt-pcb__layer' : 'hurt-pcb__layer is-empty'}>
               <input type="checkbox" checked={visible[index]} onChange={() => toggle(index)} />
               <span className="hurt-pcb__swatch" style={{ background: color }} />
               <span className="hurt-pcb__layer-text">
@@ -349,7 +373,13 @@ export default function BoardPane({
                                 }}
                               >
                                 <span>{ref}</span>
-                                <span>{pads.length === 1 ? `pad ${pads[0]}` : `pads ${pads.join(', ')}`}</span>
+                                <span>
+                                  {pads.length === 0
+                                    ? ''
+                                    : pads.length === 1
+                                      ? `pad ${pads[0]}`
+                                      : `pads ${pads.join(', ')}`}
+                                </span>
                               </button>
                             </li>
                           ))}

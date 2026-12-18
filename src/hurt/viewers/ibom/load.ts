@@ -2,13 +2,13 @@ import ibomWorker from './ibom.worker.ts?worker&url'
 import type { FileSource, HurtFile } from '../../types'
 import { cacheGet, cachePut, sizeOf } from '../../core/cache'
 import { WorkerClient } from '../../core/workers'
-import type { IbomView } from './render'
+import type { IbomView } from './view'
 
-const VERSION = 3
+const VERSION = 4
 const worker = new WorkerClient(ibomWorker, 'interactive BOM reader')
 const jobs = new Map<string, Promise<IbomView>>()
 
-export type { IbomFrame, IbomPart, IbomView } from './render'
+export type { IbomPart, IbomView } from './view'
 
 export async function prepareIbom(source: FileSource, file: HurtFile, onProgress?: (message: string) => void) {
   const key = `ibom@${VERSION}|${source.id}|${file.path}`
