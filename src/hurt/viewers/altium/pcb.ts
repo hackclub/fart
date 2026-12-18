@@ -1,31 +1,24 @@
 import type { Cfb } from '../../core/cfb'
-import type { EasyEdaVisualDocument } from '../easyeda/visual'
-import {
-  bool,
-  boundsOf,
-  num,
-  openAltium,
-  parseProps,
-  pcbLength,
-  readLengthPrefixed,
-  type Point,
-  type Primitive,
-  type Props,
-} from './records'
+import { bool, num, openAltium, parseProps, pcbLength, readLengthPrefixed, type Point, type Props } from './records'
 
-interface Item {
+// A PcbDoc's primitives as Altium stores them: mils, y pointing up, layers by Altium's own names (TOP, MID1, PLANE2,
+// BOTTOM, TOPOVERLAY, MECHANICAL13…), and net, component and polygon as indexes into their tables (-1 for none).
+
+interface Owned {
   layer: string
   net: number
   component: number
+  polygon: number
+  keepout: boolean
 }
-interface PcbTrack extends Item {
+export interface PcbTrack extends Owned {
   x1: number
   y1: number
   x2: number
   y2: number
   width: number
 }
-interface PcbArc extends Item {
+export interface PcbArc extends Owned {
   cx: number
   cy: number
   r: number
@@ -33,44 +26,70 @@ interface PcbArc extends Item {
   end: number
   width: number
 }
-interface PcbVia {
+export interface PcbVia {
   x: number
   y: number
   diameter: number
   hole: number
+  net: number
+  from: string
+  to: string
 }
-interface PcbPad extends Item {
-  x: number
-  y: number
+export type PadShape = 'round' | 'rect' | 'octagon' | 'roundrect'
+export interface PadLayerShape {
   sx: number
   sy: number
-  shape: 'round' | 'rect' | 'octagon' | 'roundrect'
-  corner?: number
-  rotation: number
-  hole: number
+  shape: PadShape
+  // Corner radius as a fraction of the smaller side, for rounded rectangles.
+  corner: number
 }
-interface PcbFill extends Item {
+export type MaskMode = 'none' | 'rule' | 'manual'
+export interface PcbPad {
+  layer: string
+  net: number
+  component: number
+  name: string
+  x: number
+  y: number
+  rotation: number
+  top: PadLayerShape
+  mid: PadLayerShape
+  bottom: PadLayerShape
+  hole: number
+  holeShape: 'round' | 'square' | 'slot'
+  slotLength: number
+  slotRotation: number
+  holeDx: number
+  holeDy: number
+  plated: boolean
+  pasteMode: MaskMode
+  paste: number
+  maskMode: MaskMode
+  mask: number
+}
+export interface PcbFill extends Owned {
   x1: number
   y1: number
   x2: number
   y2: number
   rotation: number
 }
-interface PcbRegion {
-  layer: string
+export type RegionKind = 'copper' | 'pour' | 'pour-cutout' | 'outline' | 'cavity' | 'board-cutout'
+export interface PcbRegion extends Owned {
+  kind: RegionKind
   outline: Point[]
   holes: Point[][]
-  keepout: boolean
-  cutout: boolean
 }
-interface PcbText {
+export interface PcbText {
   layer: string
   x: number
   y: number
   height: number
+  strokeWidth: number
   rotation: number
   text: string
   mirrored: boolean
+  trueType: boolean
   component: number
   isComment: boolean
   isDesignator: boolean
@@ -83,12 +102,28 @@ export interface PcbComponent {
   description: string
   comment: string
   layer: string
+  x: number
+  y: number
+  rotation: number
   nameOn: boolean
   commentOn: boolean
 }
+export interface PcbPolygon {
+  layer: string
+  net: number
+  shelved: boolean
+}
 export interface PcbModel {
   kind: 'pcb'
+  // Saved as text rather than binary, as EasyEDA's exports are.
+  ascii: boolean
   outline: Point[]
+  // Board6's layer table: Altium layer id to its name and the next layer down the stack, and the plane nets.
+  layerNames: Record<number, string>
+  layerNext: Record<number, number>
+  planeNets: Record<number, string>
+  planePullback: Record<number, number>
+  rules: { planeClearance: number; mask: number; paste: number }
   tracks: PcbTrack[]
   arcs: PcbArc[]
   vias: PcbVia[]
@@ -97,12 +132,12 @@ export interface PcbModel {
   regions: PcbRegion[]
   texts: PcbText[]
   components: PcbComponent[]
+  polygons: PcbPolygon[]
   nets: string[]
-  models: number
   warnings: string[]
 }
 
-const LAYER_IDS: Record<number, string> = {
+export const LAYER_IDS: Record<number, string> = {
   1: 'TOP',
   32: 'BOTTOM',
   33: 'TOPOVERLAY',
@@ -119,13 +154,18 @@ const LAYER_IDS: Record<number, string> = {
 for (let i = 2; i <= 31; i++) LAYER_IDS[i] = `MID${i - 1}`
 for (let i = 39; i <= 54; i++) LAYER_IDS[i] = `PLANE${i - 38}`
 for (let i = 57; i <= 72; i++) LAYER_IDS[i] = `MECHANICAL${i - 56}`
+export const LAYER_ID_OF = Object.fromEntries(Object.entries(LAYER_IDS).map(([id, name]) => [name, Number(id)]))
 const layerName = (id: number) => LAYER_IDS[id] ?? `LAYER${id}`
 
 const UNIT = 10000
+const NONE = 0xffff
 const POINT_LIMIT = 2_000_000
+const DEFAULT_RULES = { planeClearance: 20, mask: 4, paste: 0 }
 // Pad size-and-shape subrecord: inner sizes (29 x 2 x 4), inner shapes (29), 1, hole shape (1), slot size (4),
 // slot rotation (8), hole offsets (32 x 2 x 4), 1, then 32 alternative shapes and 32 corner radius percentages.
 const SIZE_AND_SHAPE_LENGTH = 596
+const HOLE_SHAPE_OFFSET = 262
+const HOLE_OFFSETS = 275
 const ALT_SHAPE_OFFSET = 532
 const ALT_ROUNDRECT = 9
 const ANSI = new TextDecoder('windows-1252')
@@ -152,6 +192,9 @@ class Reader {
     const v = this.view.getUint32(this.o, true)
     this.o += 4
     return v
+  }
+  i32At(at: number) {
+    return this.view.getInt32(at, true)
   }
   f64() {
     const v = this.view.getFloat64(this.o, true)
@@ -207,9 +250,11 @@ function eachRecord(
   }
 }
 
-function boardOutline(props: Props): Point[] {
+// An outline of straight edges and arcs: each vertex starts an edge, and KINDn = 1 makes that edge an arc about
+// (CXn, CYn).
+export function vertexOutline(props: Props): Point[] {
   const out: Point[] = []
-  for (let i = 0; props.has(`VX${i}`) && i < 10000; i++) {
+  for (let i = 0; props.has(`VX${i}`) && i < 100000; i++) {
     const x = pcbLength(props, `VX${i}`)
     const y = pcbLength(props, `VY${i}`)
     out.push({ x, y })
@@ -219,28 +264,40 @@ function boardOutline(props: Props): Point[] {
     const radius = props.get(`R${i}`) ?? ''
     const r =
       /^[\d.]+$/.test(radius) && /mil$/i.test(props.get(`CX${i}`) ?? '') ? Number(radius) : pcbLength(props, `R${i}`)
-    let sa = num(props, `SA${i}`)
-    let ea = num(props, `EA${i}`)
-    const at = (deg: number) => ({
-      x: cx + r * Math.cos((deg * Math.PI) / 180),
-      y: cy + r * Math.sin((deg * Math.PI) / 180),
-    })
-    const distance = (p: Point) => Math.hypot(p.x - x, p.y - y)
-    if (distance(at(sa)) > distance(at(ea))) [sa, ea] = [ea, sa]
-    let sweep = ea - sa
-    if (Math.abs(sweep) < 1e-6) continue
-    if (sweep < -180) sweep += 360
-    else if (sweep > 180) sweep -= 360
-    const steps = Math.max(4, Math.ceil(Math.abs(sweep) / 6))
-    for (let k = 1; k < steps; k++) out.push(at(sa + (sweep * k) / steps))
+    arcBetween(out, cx, cy, r, num(props, `SA${i}`), num(props, `EA${i}`), { x, y })
   }
   return out
+}
+
+// Appends the inner points of the arc from whichever end lies at `from` to the other end.
+function arcBetween(out: Point[], cx: number, cy: number, r: number, sa: number, ea: number, from: Point) {
+  const at = (deg: number) => ({
+    x: cx + r * Math.cos((deg * Math.PI) / 180),
+    y: cy + r * Math.sin((deg * Math.PI) / 180),
+  })
+  const distance = (p: Point) => Math.hypot(p.x - from.x, p.y - from.y)
+  let sweep = ea - sa
+  if (sweep <= 0) sweep += 360
+  let start = sa
+  if (distance(at(sa)) > distance(at(ea))) {
+    start = ea
+    sweep = -sweep
+  }
+  if (Math.abs(sweep) < 1e-6 || !(r > 0)) return
+  const steps = Math.max(4, Math.ceil(Math.abs(sweep) / 6))
+  for (let k = 1; k < steps; k++) out.push(at(start + (sweep * k) / steps))
 }
 
 function emptyModel(): PcbModel {
   return {
     kind: 'pcb',
+    ascii: false,
     outline: [],
+    layerNames: {},
+    layerNext: {},
+    planeNets: {},
+    planePullback: {},
+    rules: { ...DEFAULT_RULES },
     tracks: [],
     arcs: [],
     vias: [],
@@ -249,10 +306,58 @@ function emptyModel(): PcbModel {
     regions: [],
     texts: [],
     components: [],
+    polygons: [],
     nets: [],
-    models: 0,
     warnings: [],
   }
+}
+
+function readBoard(m: PcbModel, board: Props) {
+  m.outline = vertexOutline(board)
+  for (const [key, value] of board) {
+    const layer = /^LAYER(\d+)(NAME|NEXT)$/.exec(key)
+    if (layer) {
+      if (layer[2] === 'NAME') m.layerNames[Number(layer[1])] = value
+      else m.layerNext[Number(layer[1])] = Number(value)
+      continue
+    }
+    const plane = /^PLANE(\d+)NETNAME$/.exec(key)
+    if (plane) m.planeNets[Number(plane[1]) + 38] = value
+    const pullback = /^PLANE(\d+)PULLBACK$/.exec(key)
+    if (pullback) {
+      const target = LAYER_ID_OF[(board.get(`${key}.LAYER`) ?? `PLANE${pullback[1]}`).toUpperCase()]
+      if (target) m.planePullback[target] = pcbLength(board, key)
+    }
+  }
+}
+
+function readRules(m: PcbModel, rules: Props[]) {
+  const pick = (kind: string) =>
+    rules
+      .filter((r) => r.get('RULEKIND') === kind && (!r.has('ENABLED') || bool(r, 'ENABLED')))
+      .sort(
+        (a, b) =>
+          Number(b.get('SCOPE1EXPRESSION') === 'All') - Number(a.get('SCOPE1EXPRESSION') === 'All') ||
+          num(b, 'PRIORITY') - num(a, 'PRIORITY'),
+      )[0]
+  const clearance = pick('PlaneClearance')
+  if (clearance?.has('CLEARANCE')) m.rules.planeClearance = pcbLength(clearance, 'CLEARANCE')
+  const mask = pick('SolderMaskExpansion')
+  if (mask?.has('EXPANSION')) m.rules.mask = pcbLength(mask, 'EXPANSION')
+  const paste = pick('PasteMaskExpansion')
+  if (paste?.has('EXPANSION')) m.rules.paste = pcbLength(paste, 'EXPANSION')
+}
+
+function readRuleRecords(stream: Uint8Array | null) {
+  const out: Props[] = []
+  if (!stream) return out
+  const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength)
+  for (let o = 0; o + 6 <= stream.length && out.length < 10000; ) {
+    const n = view.getUint32(o + 2, true)
+    out.push(parseProps(stream.subarray(o + 6, Math.min(stream.length, o + 6 + n))))
+    o += 6 + n
+  }
+  return out
 }
 
 function component(p: Props, index: number): PcbComponent {
@@ -264,19 +369,183 @@ function component(p: Props, index: number): PcbComponent {
     description: p.get('SOURCEDESCRIPTION') ?? '',
     comment: '',
     layer: (p.get('LAYER') ?? 'TOP').toUpperCase(),
+    x: pcbLength(p, 'X'),
+    y: pcbLength(p, 'Y'),
+    rotation: num(p, 'ROTATION'),
     nameOn: bool(p, 'NAMEON'),
     commentOn: bool(p, 'COMMENTON'),
   }
 }
 
-function header(s: Reader) {
+const index = (v: number) => (v === NONE ? -1 : v)
+
+function header(s: Reader): Owned {
   const layer = layerName(s.u8())
-  s.skip(2)
-  const net = s.u16()
-  s.skip(2)
-  const component = s.u16()
+  s.skip(1)
+  const keepout = s.u8() === 2
+  const net = index(s.u16())
+  const polygon = index(s.u16())
+  const component = index(s.u16())
   s.skip(4)
-  return { layer, net, component }
+  return { layer, net, component, polygon, keepout }
+}
+
+function padShape(id: number): PadShape {
+  return id === 2 ? 'rect' : id === 3 ? 'octagon' : 'round'
+}
+
+function maskMode(id: number | string): MaskMode {
+  if (typeof id === 'string') return /^manual/i.test(id) ? 'manual' : /^none/i.test(id) ? 'none' : 'rule'
+  return id === 2 ? 'manual' : id === 0 ? 'none' : 'rule'
+}
+
+function readPad(r: Reader): PcbPad {
+  const nameRecord = r.sub()
+  const name = nameRecord.bytes.length ? nameRecord.shortString() : ''
+  r.sub()
+  r.sub()
+  r.sub()
+  const s = r.sub()
+  const { layer, net, component } = header(s)
+  const x = s.mil()
+  const y = s.mil()
+  const size = () => ({ sx: s.mil(), sy: s.mil() })
+  const topSize = size()
+  const midSize = size()
+  const bottomSize = size()
+  const hole = s.mil()
+  const topShape = padShape(s.u8())
+  const midShape = padShape(s.u8())
+  const bottomShape = padShape(s.u8())
+  const rotation = s.f64()
+  const plated = s.u8() !== 0
+  s.skip(1)
+  s.skip(1)
+  let pasteMode: MaskMode = 'rule'
+  let maskModeValue: MaskMode = 'rule'
+  let paste = 0
+  let mask = 0
+  if (s.left >= 23 + 8 + 7 + 2) {
+    s.skip(23)
+    paste = s.mil()
+    mask = s.mil()
+    s.skip(7)
+    pasteMode = maskMode(s.u8())
+    maskModeValue = maskMode(s.u8())
+  }
+  const pad: PcbPad = {
+    layer,
+    net,
+    component,
+    name,
+    x,
+    y,
+    rotation,
+    top: { ...topSize, shape: topShape, corner: 0 },
+    mid: { ...midSize, shape: midShape, corner: 0 },
+    bottom: { ...bottomSize, shape: bottomShape, corner: 0 },
+    hole,
+    holeShape: 'round',
+    slotLength: 0,
+    slotRotation: 0,
+    holeDx: 0,
+    holeDy: 0,
+    plated,
+    pasteMode,
+    paste,
+    maskMode: maskModeValue,
+    mask,
+  }
+  if (r.left >= 4) {
+    const extra = r.sub()
+    const b = extra.bytes
+    if (b.length >= SIZE_AND_SHAPE_LENGTH) {
+      const holeShape = b[HOLE_SHAPE_OFFSET]
+      pad.holeShape = holeShape === 2 ? 'slot' : holeShape === 1 ? 'square' : 'round'
+      pad.slotLength = extra.i32At(HOLE_SHAPE_OFFSET + 1) / UNIT
+      pad.slotRotation = extra.view.getFloat64(HOLE_SHAPE_OFFSET + 5, true)
+      pad.holeDx = extra.i32At(HOLE_OFFSETS) / UNIT
+      pad.holeDy = extra.i32At(HOLE_OFFSETS + 32 * 4) / UNIT
+      const corner = (slot: number, into: PadLayerShape) => {
+        if (b[ALT_SHAPE_OFFSET + slot] !== ALT_ROUNDRECT) return
+        into.shape = 'roundrect'
+        into.corner = Math.min(100, b[ALT_SHAPE_OFFSET + 32 + slot]) / 200
+      }
+      corner(0, pad.top)
+      corner(1, pad.mid)
+      corner(31, pad.bottom)
+    }
+  }
+  return pad
+}
+
+function readRegions(m: PcbModel, stream: Uint8Array | null, label: string, extended: boolean) {
+  eachRecord(
+    stream,
+    11,
+    (r) => {
+      const s = r.sub()
+      const owned = header(s)
+      s.skip(1)
+      const holeCount = s.u16()
+      s.skip(2)
+      const props = s.props()
+      const ring = (count: number, ext: boolean) => {
+        const pts: Point[] = []
+        for (let i = 0; i < count && s.left > 0; i++) {
+          if (!ext) {
+            pts.push({ x: s.f64() / UNIT, y: s.f64() / UNIT })
+            continue
+          }
+          const round = s.u8() !== 0
+          const at = { x: s.mil(), y: s.mil() }
+          const cx = s.mil()
+          const cy = s.mil()
+          const radius = s.mil()
+          const a1 = s.f64()
+          const a2 = s.f64()
+          if (!round) {
+            pts.push(at)
+            continue
+          }
+          const start = pts.length
+          const from = (deg: number) => ({
+            x: cx + radius * Math.cos((deg * Math.PI) / 180),
+            y: cy + radius * Math.sin((deg * Math.PI) / 180),
+          })
+          const near =
+            Math.hypot(from(a1).x - at.x, from(a1).y - at.y) <= Math.hypot(from(a2).x - at.x, from(a2).y - at.y)
+          pts.push(near ? from(a1) : from(a2))
+          arcBetween(pts, cx, cy, radius, a1, a2, pts[start])
+          pts.push(near ? from(a2) : from(a1))
+        }
+        return pts
+      }
+      const outline = ring(extended ? s.u32() + 1 : s.u32(), extended)
+      const holes: Point[][] = []
+      for (let i = 0; i < holeCount && s.left >= 4; i++) holes.push(ring(s.u32(), false))
+      m.regions.push({ ...owned, kind: regionKind(props, owned.polygon), outline, holes })
+    },
+    m,
+    label,
+  )
+}
+
+function regionKind(props: Props, polygon: number): RegionKind {
+  if (bool(props, 'ISBOARDCUTOUT')) return 'board-cutout'
+  switch (num(props, 'KIND')) {
+    case 1:
+      return 'pour-cutout'
+    case 2:
+      return 'outline'
+    case 3:
+    case 4:
+      return 'cavity'
+    case 5:
+      return 'board-cutout'
+    default:
+      return polygon >= 0 ? 'pour' : 'copper'
+  }
 }
 
 function readBinary(file: Cfb): PcbModel {
@@ -284,9 +553,15 @@ function readBinary(file: Cfb): PcbModel {
   const data = (name: string) => file.read(`${name}/Data`)
 
   const board = readLengthPrefixed(data('Board6'))
-  if (board[0]) m.outline = boardOutline(board[0])
+  if (board[0]) readBoard(m, board[0])
+  readRules(m, readRuleRecords(data('Rules6')))
   m.nets = readLengthPrefixed(data('Nets6')).map((p) => p.get('NAME') ?? '')
   m.components = readLengthPrefixed(data('Components6')).map(component)
+  m.polygons = readLengthPrefixed(data('Polygons6')).map((p) => ({
+    layer: (p.get('LAYER') ?? '').toUpperCase(),
+    net: num(p, 'NET', -1),
+    shelved: bool(p, 'SHELVED'),
+  }))
 
   eachRecord(
     data('Tracks6'),
@@ -313,8 +588,16 @@ function readBinary(file: Cfb): PcbModel {
     3,
     (r) => {
       const s = r.sub()
-      s.skip(13)
-      m.vias.push({ x: s.mil(), y: s.mil(), diameter: s.mil(), hole: s.mil() })
+      s.skip(3)
+      const net = index(s.u16())
+      s.skip(8)
+      const x = s.mil()
+      const y = s.mil()
+      const diameter = s.mil()
+      const hole = s.mil()
+      const from = s.left >= 2 ? layerName(s.u8()) : 'TOP'
+      const to = s.left >= 1 ? layerName(s.u8()) : 'BOTTOM'
+      m.vias.push({ x, y, diameter, hole, net, from, to })
     },
     m,
     'Vias6',
@@ -329,80 +612,11 @@ function readBinary(file: Cfb): PcbModel {
     m,
     'Fills6',
   )
-  eachRecord(
-    data('Pads6'),
-    2,
-    (r) => {
-      r.sub()
-      r.sub()
-      r.sub()
-      r.sub()
-      const s = r.sub()
-      const h = header(s)
-      const x = s.mil()
-      const y = s.mil()
-      const sx = s.mil()
-      const sy = s.mil()
-      s.skip(16)
-      const hole = s.mil()
-      const shapeId = s.u8()
-      s.skip(2)
-      const rotation = s.f64()
-      let shape: PcbPad['shape'] = shapeId === 2 ? 'rect' : shapeId === 3 ? 'octagon' : 'round'
-      let corner: number | undefined
-      if (r.left >= 4) {
-        const extra = r.sub()
-        if (extra.bytes.length >= SIZE_AND_SHAPE_LENGTH && extra.bytes[ALT_SHAPE_OFFSET] === ALT_ROUNDRECT) {
-          shape = 'roundrect'
-          corner = Math.min(100, extra.bytes[ALT_SHAPE_OFFSET + 32]) / 200
-        }
-      }
-      m.pads.push({ ...h, x, y, sx, sy, hole, shape, corner, rotation })
-    },
-    m,
-    'Pads6',
-  )
+  eachRecord(data('Pads6'), 2, (r) => m.pads.push(readPad(r)), m, 'Pads6')
 
-  const regions = (stream: string, extended: boolean) =>
-    eachRecord(
-      data(stream),
-      11,
-      (r) => {
-        const s = r.sub()
-        const layer = layerName(s.u8())
-        s.skip(1)
-        const flags2 = s.u8()
-        s.skip(11)
-        const holeCount = s.u16()
-        s.skip(2)
-        const props = s.props()
-        const ring = (count: number, ext: boolean) => {
-          const pts: Point[] = []
-          for (let i = 0; i < count && s.left > 0; i++) {
-            if (ext) {
-              s.skip(1)
-              pts.push({ x: s.mil(), y: s.mil() })
-              s.skip(28)
-            } else pts.push({ x: s.f64() / UNIT, y: s.f64() / UNIT })
-          }
-          return pts
-        }
-        const outline = ring(extended ? s.u32() + 1 : s.u32(), extended)
-        const holes: Point[][] = []
-        for (let i = 0; i < holeCount && s.left >= 4; i++) holes.push(ring(s.u32(), false))
-        m.regions.push({
-          layer,
-          outline,
-          holes,
-          keepout: flags2 === 2,
-          cutout: num(props, 'KIND') === 1 || bool(props, 'ISBOARDCUTOUT'),
-        })
-      },
-      m,
-      stream,
-    )
-  if (data('ShapeBasedRegions6')?.length) regions('ShapeBasedRegions6', true)
-  else regions('Regions6', false)
+  // Shape-based regions carry arcs as arcs; the plain stream has the same regions with arcs cut into segments.
+  if (data('ShapeBasedRegions6')?.length) readRegions(m, data('ShapeBasedRegions6'), 'ShapeBasedRegions6', true)
+  else readRegions(m, data('Regions6'), 'Regions6', false)
 
   eachRecord(
     data('Texts6'),
@@ -411,7 +625,7 @@ function readBinary(file: Cfb): PcbModel {
       const s = r.sub()
       const layer = layerName(s.u8())
       s.skip(6)
-      const component = s.u16()
+      const component = index(s.u16())
       s.skip(4)
       const x = s.mil()
       const y = s.mil()
@@ -419,18 +633,34 @@ function readBinary(file: Cfb): PcbModel {
       s.skip(2)
       const rotation = s.f64()
       const mirrored = s.u8() !== 0
-      s.skip(4)
+      const strokeWidth = s.mil()
       const isComment = s.left > 0 && s.u8() !== 0
       const isDesignator = s.left > 0 && s.u8() !== 0
+      let trueType = false
+      if (s.left > 2) {
+        s.skip(1)
+        trueType = s.u8() === 1
+      }
       const t = r.sub()
       const text = t.bytes.length ? t.shortString() : ''
-      m.texts.push({ layer, component, x, y, height, rotation, mirrored, text, isComment, isDesignator })
+      m.texts.push({
+        layer,
+        component,
+        x,
+        y,
+        height,
+        strokeWidth,
+        rotation,
+        mirrored,
+        trueType,
+        text,
+        isComment,
+        isDesignator,
+      })
     },
     m,
     'Texts6',
   )
-
-  m.models = file.paths.filter((p) => /^Models\/\d+$/.test(p)).length
   return m
 }
 
@@ -444,10 +674,22 @@ function wideString(value: string | undefined) {
 
 function readAscii(records: Props[]): PcbModel {
   const m = emptyModel()
-  const withOutline = records.find((r) => r.get('RECORD') === 'Board' && r.has('VX0'))
-  if (withOutline) m.outline = boardOutline(withOutline)
+  m.ascii = true
+  const board = new Map<string, string>()
+  for (const r of records) if (r.get('RECORD') === 'Board') for (const [k, v] of r) if (!board.has(k)) board.set(k, v)
+  readBoard(m, board)
+  readRules(
+    m,
+    records.filter((r) => r.get('RECORD') === 'Rule'),
+  )
   const L = (r: Props) => (r.get('LAYER') ?? '').toUpperCase()
-  const item = (r: Props) => ({ layer: L(r), net: num(r, 'NET', -1), component: num(r, 'COMPONENT', -1) })
+  const owned = (r: Props): Owned => ({
+    layer: L(r),
+    net: num(r, 'NET', -1),
+    component: num(r, 'COMPONENT', -1),
+    polygon: num(r, 'POLYGON', -1),
+    keepout: bool(r, 'KEEPOUT'),
+  })
   let pointBudget = POINT_LIMIT
   const ring = (r: Props, count: string, x: (i: number) => string, y: (i: number) => string) => {
     const pts: Point[] = []
@@ -456,15 +698,33 @@ function readAscii(records: Props[]): PcbModel {
     for (let i = 0; i < n; i++) pts.push({ x: num(r, x(i)) / UNIT, y: num(r, y(i)) / UNIT })
     return pts
   }
+  const padLayer = (r: Props, prefix: string, crpct: string): PadLayerShape => {
+    const shape = (r.get(`${prefix}SHAPE`) ?? r.get('SHAPE') ?? 'ROUND').toUpperCase()
+    return {
+      sx: pcbLength(r, `${prefix}XSIZE`, pcbLength(r, 'XSIZE')),
+      sy: pcbLength(r, `${prefix}YSIZE`, pcbLength(r, 'YSIZE')),
+      shape: shape.startsWith('RECT')
+        ? 'rect'
+        : shape.startsWith('OCT')
+          ? 'octagon'
+          : shape.startsWith('ROUNDEDRECT')
+            ? 'roundrect'
+            : 'round',
+      corner: Math.min(100, num(r, crpct, 50)) / 200,
+    }
+  }
   let next = 0
   for (const r of records) {
     switch (r.get('RECORD')) {
       case 'Net':
         m.nets.push(r.get('NAME') ?? '')
         break
+      case 'Polygon':
+        m.polygons.push({ layer: L(r), net: num(r, 'NET', -1), shelved: bool(r, 'SHELVED') })
+        break
       case 'Track':
         m.tracks.push({
-          ...item(r),
+          ...owned(r),
           x1: pcbLength(r, 'X1'),
           y1: pcbLength(r, 'Y1'),
           x2: pcbLength(r, 'X2'),
@@ -474,7 +734,7 @@ function readAscii(records: Props[]): PcbModel {
         break
       case 'Arc':
         m.arcs.push({
-          ...item(r),
+          ...owned(r),
           cx: pcbLength(r, 'LOCATION.X'),
           cy: pcbLength(r, 'LOCATION.Y'),
           r: pcbLength(r, 'RADIUS'),
@@ -489,31 +749,41 @@ function readAscii(records: Props[]): PcbModel {
           y: pcbLength(r, 'Y'),
           diameter: pcbLength(r, 'DIAMETER'),
           hole: pcbLength(r, 'HOLESIZE'),
+          net: num(r, 'NET', -1),
+          from: (r.get('STARTLAYER') ?? 'TOP').toUpperCase(),
+          to: (r.get('ENDLAYER') ?? 'BOTTOM').toUpperCase(),
         })
         break
       case 'Pad': {
-        const shape = (r.get('TOPSHAPE') ?? r.get('SHAPE') ?? 'ROUND').toUpperCase()
+        const holeType = num(r, 'HOLETYPE')
         m.pads.push({
-          ...item(r),
+          layer: L(r),
+          net: num(r, 'NET', -1),
+          component: num(r, 'COMPONENT', -1),
+          name: r.get('NAME') ?? '',
           x: pcbLength(r, 'X'),
           y: pcbLength(r, 'Y'),
-          sx: pcbLength(r, 'TOPXSIZE', pcbLength(r, 'XSIZE')),
-          sy: pcbLength(r, 'TOPYSIZE', pcbLength(r, 'YSIZE')),
-          shape: shape.startsWith('RECT')
-            ? 'rect'
-            : shape.startsWith('OCT')
-              ? 'octagon'
-              : shape.startsWith('ROUNDEDRECT')
-                ? 'roundrect'
-                : 'round',
           rotation: num(r, 'ROTATION'),
+          top: padLayer(r, 'TOP', 'TOPLAYERCRPCT'),
+          mid: padLayer(r, 'MID', 'MIDLAYER1CRPCT'),
+          bottom: padLayer(r, 'BOT', 'BOTTOMLAYERCRPCT'),
           hole: pcbLength(r, 'HOLESIZE'),
+          holeShape: holeType === 2 ? 'slot' : holeType === 1 ? 'square' : 'round',
+          slotLength: pcbLength(r, 'HOLEWIDTH'),
+          slotRotation: num(r, 'HOLEROTATION'),
+          holeDx: pcbLength(r, 'HOLEOFFSETX0', pcbLength(r, 'PADXOFFSET0')),
+          holeDy: pcbLength(r, 'HOLEOFFSETY0', pcbLength(r, 'PADYOFFSET0')),
+          plated: !r.has('PLATED') || bool(r, 'PLATED'),
+          pasteMode: maskMode(r.get('PASTEMASKEXPANSIONMODE') ?? 'Rule'),
+          paste: pcbLength(r, 'PASTEMASKEXPANSION_MANUAL'),
+          maskMode: maskMode(r.get('SOLDERMASKEXPANSIONMODE') ?? 'Rule'),
+          mask: pcbLength(r, 'SOLDERMASKEXPANSION_MANUAL'),
         })
         break
       }
       case 'Fill':
         m.fills.push({
-          ...item(r),
+          ...owned(r),
           x1: pcbLength(r, 'X1'),
           y1: pcbLength(r, 'Y1'),
           x2: pcbLength(r, 'X2'),
@@ -528,22 +798,21 @@ function readAscii(records: Props[]): PcbModel {
           (i) => `MVX${i}`,
           (i) => `MVY${i}`,
         )
-        if (!r.has('MVX0')) {
-          outline = []
-          for (let i = 0; r.has(`VX${i}`) && i < 100000; i++)
-            outline.push({ x: pcbLength(r, `VX${i}`), y: pcbLength(r, `VY${i}`) })
-        }
+        if (!r.has('MVX0')) outline = vertexOutline(r)
         const holes: Point[][] = []
-        for (let h = 0; r.has(`HOLE${h}VERTEXCOUNT`) && h < 10000; h++)
+        for (let h = 0; r.has(`HOLE${h}VERTEXCOUNT`) && h < 10000; h++) {
+          const short = r.has(`H${h}VX0`)
           holes.push(
             ring(
               r,
               `HOLE${h}VERTEXCOUNT`,
-              (i) => `HVX${h}_${i}`,
-              (i) => `HVY${h}_${i}`,
+              (i) => (short ? `H${h}VX${i}` : `HVX${h}_${i}`),
+              (i) => (short ? `H${h}VY${i}` : `HVY${h}_${i}`),
             ),
           )
-        m.regions.push({ layer: L(r), outline, holes, keepout: bool(r, 'KEEPOUT'), cutout: num(r, 'KIND') === 1 })
+        }
+        const o = owned(r)
+        m.regions.push({ ...o, kind: regionKind(r, o.polygon), outline, holes })
         break
       }
       case 'Text':
@@ -552,8 +821,10 @@ function readAscii(records: Props[]): PcbModel {
           x: pcbLength(r, 'X'),
           y: pcbLength(r, 'Y'),
           height: pcbLength(r, 'HEIGHT'),
+          strokeWidth: pcbLength(r, 'WIDTH'),
           rotation: num(r, 'ROTATION'),
           mirrored: bool(r, 'MIRROR'),
+          trueType: /^1$|truetype/i.test(r.get('FONTKIND') ?? ''),
           text: r.get('TEXT') ?? wideString(r.get('WIDESTRING')),
           component: num(r, 'COMPONENT', -1),
           isComment: bool(r, 'COMMENT'),
@@ -576,205 +847,15 @@ export function readPcbDoc(bytes: Uint8Array): PcbModel {
     const comp = byIndex.get(t.component)
     if (comp && t.isComment && !comp.comment) comp.comment = t.text
   }
+  // Poured copper takes its polygon's net when it doesn't carry one itself.
+  for (const r of model.regions) if (r.net < 0 && r.polygon >= 0) r.net = model.polygons[r.polygon]?.net ?? -1
+  for (const t of [...model.tracks, ...model.arcs])
+    if (t.net < 0 && t.polygon >= 0) t.net = model.polygons[t.polygon]?.net ?? -1
   model.texts = model.texts.flatMap((t) => {
     const comp = byIndex.get(t.component)
     if (comp && ((t.isComment && !comp.commentOn) || (t.isDesignator && !comp.nameOn))) return []
     const text = t.text.replace(/^\.Designator$/i, comp?.designator ?? '').replace(/^\.Comment$/i, comp?.comment ?? '')
     return text ? [{ ...t, text }] : []
   })
-  model.components = model.components.filter((c) => c.footprint !== 'IMPORTED_IMAGE')
   return model
-}
-
-interface LayerStyle {
-  color: string
-  order: number
-  opacity: number
-}
-
-const LAYER_STYLE: Record<string, LayerStyle> = {
-  BOTTOM: { color: '#3d7fd9', order: 1, opacity: 0.8 },
-  BOTTOMOVERLAY: { color: '#9aa0a6', order: 2, opacity: 0.6 },
-  TOP: { color: '#d94b3d', order: 5, opacity: 0.85 },
-  MULTILAYER: { color: '#c9a227', order: 7, opacity: 0.95 },
-  TOPOVERLAY: { color: '#edf7f6', order: 8, opacity: 0.95 },
-  KEEPOUT: { color: '#d03fd0', order: 9, opacity: 0.6 },
-  DRILLS: { color: '#04110f', order: 99, opacity: 1 },
-}
-
-function styleOf(layer: string): LayerStyle {
-  if (LAYER_STYLE[layer]) return LAYER_STYLE[layer]
-  if (layer.startsWith('MID') || layer.startsWith('PLANE')) return { color: '#c9b03d', order: 3, opacity: 0.5 }
-  if (layer.startsWith('MECHANICAL')) return { color: '#d6c86b', order: 9, opacity: 0.5 }
-  return { color: '#949e9d', order: 4, opacity: 0.4 }
-}
-
-export type PcbSide = 'all' | 'top' | 'bottom' | 'copper'
-
-const HIDDEN_ALWAYS = /^(TOP|BOTTOM)(PASTE|SOLDER)$|^DRILL(GUIDE|DRAWING)$/
-
-function shown(layer: string, side: PcbSide) {
-  if (HIDDEN_ALWAYS.test(layer)) return false
-  if (side === 'all' || layer === 'MULTILAYER' || layer === 'DRILLS') return true
-  if (side === 'copper') return /^(TOP|BOTTOM|MID\d+|PLANE\d+)$/.test(layer)
-  if (side === 'top') return !/^BOTTOM/.test(layer)
-  return !/^TOP/.test(layer)
-}
-
-export function buildPcb(model: PcbModel, title: string, side: PcbSide = 'all'): EasyEdaVisualDocument | null {
-  const layers = new Map<string, Primitive[]>()
-  const extra: Point[] = []
-  const P = (x: number, y: number) => ({ x, y: -y })
-  const push = (layer: string, p: Primitive) => {
-    if (!shown(layer, side)) return
-    const list = layers.get(layer) ?? []
-    list.push(p)
-    layers.set(layer, list)
-  }
-  const ink = (layer: string) => {
-    const s = styleOf(layer)
-    return { stroke: s.color, fill: s.color, opacity: s.opacity }
-  }
-  const ringPath = (pts: Point[]) => `${pts.map((q, i) => `${i ? 'L' : 'M'} ${q.x} ${-q.y}`).join(' ')} Z`
-  const drill = (c: Point, hole: number) =>
-    push('DRILLS', { kind: 'circle', cx: c.x, cy: c.y, r: hole / 2, ...ink('DRILLS'), strokeWidth: 0 })
-
-  const base: Primitive[] = []
-  const outline = model.outline.map((q) => P(q.x, q.y))
-  if (outline.length > 2)
-    base.push({
-      kind: 'polyline',
-      points: outline,
-      closed: true,
-      stroke: '#d6c86b',
-      strokeWidth: 4,
-      fill: '#0c322c',
-      opacity: 1,
-    })
-
-  for (const r of model.regions) {
-    if (r.outline.length < 3) continue
-    if (r.cutout) {
-      base.push({
-        kind: 'path',
-        path: ringPath(r.outline),
-        stroke: '#d6c86b',
-        strokeWidth: 2,
-        fill: '#04110f',
-        opacity: 1,
-      })
-      continue
-    }
-    const { stroke, fill, opacity } = ink(r.layer)
-    push(r.layer, {
-      kind: 'path',
-      path: [r.outline, ...r.holes].map(ringPath).join(' '),
-      stroke,
-      strokeWidth: 0,
-      fill: r.keepout ? null : fill,
-      opacity: opacity * 0.85,
-    })
-  }
-  for (const f of model.fills) {
-    const a = P(Math.min(f.x1, f.x2), Math.max(f.y1, f.y2))
-    push(f.layer, {
-      kind: 'rect',
-      x: a.x,
-      y: a.y,
-      width: Math.abs(f.x2 - f.x1),
-      height: Math.abs(f.y2 - f.y1),
-      rx: 0,
-      ry: 0,
-      rotation: -f.rotation,
-      ...ink(f.layer),
-      strokeWidth: 0,
-    })
-  }
-  for (const t of model.tracks) {
-    push(t.layer, {
-      kind: 'polyline',
-      points: [P(t.x1, t.y1), P(t.x2, t.y2)],
-      closed: false,
-      ...ink(t.layer),
-      fill: null,
-      strokeWidth: Math.max(0.5, t.width),
-    })
-  }
-  for (const a of model.arcs) {
-    if (!(a.r > 0)) continue
-    let sweep = a.end - a.start
-    if (sweep <= 0) sweep += 360
-    const at = (deg: number) =>
-      P(a.cx + a.r * Math.cos((deg * Math.PI) / 180), a.cy + a.r * Math.sin((deg * Math.PI) / 180))
-    const s = at(a.start)
-    const e = at(a.end)
-    const path =
-      sweep >= 359.99
-        ? `M ${a.cx - a.r} ${-a.cy} a ${a.r} ${a.r} 0 1 0 ${2 * a.r} 0 a ${a.r} ${a.r} 0 1 0 ${-2 * a.r} 0`
-        : `M ${s.x} ${s.y} A ${a.r} ${a.r} 0 ${sweep > 180 ? 1 : 0} 0 ${e.x} ${e.y}`
-    push(a.layer, { kind: 'path', path, ...ink(a.layer), fill: null, strokeWidth: Math.max(0.5, a.width) })
-    if (shown(a.layer, side)) extra.push(s, e)
-  }
-  for (const p of model.pads) {
-    const c = P(p.x, p.y)
-    const { fill, opacity } = ink(p.layer)
-    if (p.shape === 'round' && Math.abs(p.sx - p.sy) < 0.01) {
-      push(p.layer, { kind: 'circle', cx: c.x, cy: c.y, r: p.sx / 2, stroke: fill, strokeWidth: 0, fill, opacity })
-    } else {
-      const radius =
-        p.shape === 'round'
-          ? Math.min(p.sx, p.sy) / 2
-          : p.shape === 'roundrect'
-            ? Math.min(p.sx, p.sy) * (p.corner ?? 0.25)
-            : 0
-      push(p.layer, {
-        kind: 'rect',
-        x: c.x - p.sx / 2,
-        y: c.y - p.sy / 2,
-        width: p.sx,
-        height: p.sy,
-        rx: radius,
-        ry: radius,
-        rotation: -p.rotation,
-        stroke: fill,
-        strokeWidth: 0,
-        fill,
-        opacity,
-      })
-    }
-    if (p.hole > 0) drill(c, p.hole)
-  }
-  for (const v of model.vias) {
-    const c = P(v.x, v.y)
-    push('MULTILAYER', { kind: 'circle', cx: c.x, cy: c.y, r: v.diameter / 2, ...ink('MULTILAYER'), strokeWidth: 0 })
-    if (v.hole > 0) drill(c, v.hole)
-  }
-  for (const t of model.texts) {
-    if (!t.text || !(t.height > 0)) continue
-    const c = P(t.x, t.y)
-    const rad = (t.rotation * Math.PI) / 180
-    push(t.layer, {
-      kind: 'text',
-      x: c.x - Math.sin(rad) * t.height * 0.5,
-      y: c.y - Math.cos(rad) * t.height * 0.5,
-      text: t.text,
-      size: t.height,
-      rotation: -t.rotation,
-      fill: ink(t.layer).fill,
-      opacity: ink(t.layer).opacity,
-      anchor: t.mirrored ? 'end' : 'start',
-    })
-  }
-
-  const drawn = [...layers.entries()]
-    .sort((a, b) => styleOf(a[0]).order - styleOf(b[0]).order)
-    .flatMap(([, list]) => list)
-  const content = boundsOf(drawn, extra)
-  const board = outline.length > 2 ? boundsOf(base, outline) : null
-  const trusted = board && content && board.width * board.height < content.width * content.height * 4
-  if (!trusted && outline.length > 2) base.shift()
-  const bounds = trusted ? board : (content ?? boundsOf(base))
-  const primitives = [...base, ...drawn]
-  if (!bounds || primitives.length === 0) return null
-  return { title, documentKind: 'pcb', primitives, bounds, shapeCount: primitives.length, unknownShapePrefixes: [] }
 }

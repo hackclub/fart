@@ -4,7 +4,7 @@ import { WorkerClient } from '../core/workers'
 import type { Connectivity } from './connect'
 import type { Board, Design } from './model'
 
-export type DesignFormat = 'kicad' | 'gerber'
+export type DesignFormat = 'kicad' | 'gerber' | 'altium'
 
 export interface DesignFile {
   name: string

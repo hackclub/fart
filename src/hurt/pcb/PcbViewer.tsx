@@ -48,6 +48,7 @@ export default function PcbViewer({
   tools,
   children,
   initial,
+  initialSheet,
   markers,
   focus,
 }: {
@@ -57,6 +58,7 @@ export default function PcbViewer({
   tools?: ReactNode
   children?: ReactNode
   initial?: 'board' | 'schematic'
+  initialSheet?: number
   markers?: DesignMarkers
   focus?: DesignFocus | null
 }) {
@@ -67,7 +69,7 @@ export default function PcbViewer({
   )
   const [flipped, setFlipped] = useState(false)
   const [fills, setFills] = useState(true)
-  const [sheet, setSheet] = useState(0)
+  const [sheet, setSheet] = useState(initialSheet ?? 0)
   const [point, setPoint] = useState<FocusPoint | null>(null)
 
   useEffect(() => {
