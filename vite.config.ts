@@ -6,7 +6,9 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
-const kicanvasId = 'virtual:kicanvas'
+const kicanvasEntries: Record<string, string> = {
+  'virtual:kicanvas-extract': 'src/hurt/kicanvas/extract.ts',
+}
 
 const minifyCss: EsbuildPlugin = {
   name: 'kicanvas-css',
@@ -22,12 +24,13 @@ const minifyCss: EsbuildPlugin = {
 function kicanvas(): Plugin {
   return {
     name: 'kicanvas',
-    resolveId: (id) => (id === kicanvasId ? `\0${kicanvasId}` : null),
+    resolveId: (id) => (id in kicanvasEntries ? `\0${id}` : null),
     async load(id) {
-      if (id !== `\0${kicanvasId}`) return null
+      const entry = id.startsWith('\0') ? kicanvasEntries[id.slice(1)] : undefined
+      if (!entry) return null
       const result = await build({
         absWorkingDir: root,
-        entryPoints: ['src/hurt/kicanvas/index.ts'],
+        entryPoints: [entry],
         tsconfig: 'src/hurt/kicanvas/tsconfig.json',
         bundle: true,
         write: false,
@@ -52,6 +55,7 @@ export default defineConfig({
   },
   worker: {
     format: 'es',
+    plugins: () => [kicanvas()],
   },
   build: {
     rollupOptions: {

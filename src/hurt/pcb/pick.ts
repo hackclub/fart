@@ -1,0 +1,78 @@
+import { cellSize, distanceToShape, Grid, pieces, type Piece } from './geom'
+import { holeDistance } from './connect'
+import { drawOrder } from './palette'
+import type { Board, Sheet } from './model'
+
+export type Picked = { item: number } | { hole: number } | null
+
+const KIND_RANK: Record<string, number> = { pad: 0, via: 1, track: 2, graphic: 3, text: 3, zone: 4, hole: 5 }
+
+export class BoardPicker {
+  #grids = new Map<number, Grid>()
+  constructor(readonly board: Board) {}
+
+  #grid(layer: number) {
+    let grid = this.#grids.get(layer)
+    if (!grid) {
+      const all: Piece[] = []
+      this.board.items.forEach((item, i) => {
+        if (item.layer === layer && !item.clear) pieces(item.shape, i, all)
+      })
+      grid = new Grid(all, cellSize(all))
+      this.#grids.set(layer, grid)
+    }
+    return grid
+  }
+
+  // Copper first, nearest the viewer first, pads before tracks before zones; then holes; then everything else.
+  pick(x: number, y: number, tolerance: number, visible: boolean[], flipped: boolean, holes: boolean): Picked {
+    const { board } = this
+    const order = drawOrder(board.layers, flipped).reverse()
+    const hits: { item: number; rank: number; depth: number }[] = []
+    order.forEach((layer, depth) => {
+      if (!visible[layer]) return
+      const seen = new Set<number>()
+      this.#grid(layer).near(x, y, tolerance, (piece) => {
+        const i = piece.owner
+        if (seen.has(i)) return
+        seen.add(i)
+        if (distanceToShape(board.items[i].shape, x, y) > tolerance) return
+        const item = board.items[i]
+        const copper = board.layers[item.layer].kind === 'copper'
+        hits.push({ item: i, rank: (copper ? 0 : 10) + (KIND_RANK[item.kind] ?? 3), depth })
+      })
+    })
+    hits.sort((a, b) => a.rank - b.rank || a.depth - b.depth)
+    const best = hits[0]
+    if (holes) {
+      let hole = -1
+      let near = Infinity
+      board.holes.forEach((h, i) => {
+        const d = holeDistance(h, x, y) - (h.via ? (h.reach ?? h.r) - h.r : 0)
+        if (d <= tolerance && d < near) {
+          near = d
+          hole = i
+        }
+      })
+      if (hole >= 0 && (!best || (board.holes[hole].via && best.rank >= KIND_RANK.track) || best.rank >= 10))
+        return { hole }
+    }
+    return best ? { item: best.item } : null
+  }
+}
+
+export function pickSheet(sheet: Sheet, x: number, y: number, tolerance: number) {
+  const link = sheet.links.find((l) => x >= l.bbox.minX && x <= l.bbox.maxX && y >= l.bbox.minY && y <= l.bbox.maxY)
+  let symbol = -1
+  let area = Infinity
+  sheet.symbols.forEach((s, i) => {
+    const b = s.bbox
+    if (x < b.minX - tolerance || x > b.maxX + tolerance || y < b.minY - tolerance || y > b.maxY + tolerance) return
+    const a = (b.maxX - b.minX) * (b.maxY - b.minY)
+    if (a < area) {
+      area = a
+      symbol = i
+    }
+  })
+  return { symbol: symbol >= 0 ? symbol : null, link: link ?? null }
+}

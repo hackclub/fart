@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 import type { FileSource, HurtFile, KiCadIssue, KiCadReport } from '../types'
 import { useLoad } from '../core/useLoad'
 import { Gate } from '../ui/parts'
+import type { Design, Marker } from '../pcb/model'
+import type { DesignFocus, DesignMarkers } from '../pcb/PcbViewer'
 
 interface Page {
   type: 'pcb' | 'schematic'
@@ -9,44 +11,28 @@ interface Page {
   sheet_path: string
 }
 
-interface Project {
-  active_page: Page | null
-  pages(): Iterable<Page>
-  set_active_page(page: Page): void
-}
-
-interface CheckViewer {
-  show_markers(markers: { x: number; y: number; severity: string }[]): void
-  focus_point(x: number, y: number, severity: string): void
-}
-
-export type KiCanvasEmbed = HTMLElement & { project?: Project }
-
 const SEVERITIES = ['error', 'warning'] as const
 const CHECKS = [
   { check: 'drc', title: 'Design rules (DRC)' },
   { check: 'erc', title: 'Electrical rules (ERC)' },
 ] as const
 
-function activeViewer(embed: KiCanvasEmbed): CheckViewer | null {
-  const page = embed.project?.active_page
-  if (!page) return null
-  const app = page.type === 'pcb' ? 'kc-board' : 'kc-schematic'
-  const element = embed.shadowRoot
-    ?.querySelector(`${app}-app`)
-    ?.shadowRoot?.querySelector<HTMLElement & { loaded?: boolean; viewer?: CheckViewer }>(`${app}-viewer`)
-  return element?.loaded && element.viewer ? element.viewer : null
-}
-
 interface Placer {
   onPage(page: Page | null | undefined, issue: KiCadIssue): boolean
   pageFor(issue: KiCadIssue): Page | undefined
 }
 
+function pagesOf(design: Design | null, boardFile: string | undefined): Page[] {
+  const pages: Page[] = []
+  if (design?.board && boardFile) pages.push({ type: 'pcb', filename: boardFile, sheet_path: '' })
+  for (const sheet of design?.schematic?.sheets ?? [])
+    pages.push({ type: 'schematic', filename: sheet.file ?? '', sheet_path: sheet.path })
+  return pages
+}
+
 // KiCad files some ERC results (undefined netclasses, for one) under the root sheet even when the item is
 // on a subsheet, so an issue goes to the sheet whose file holds its first item's uuid.
-function placer(embed: KiCanvasEmbed | null, report: KiCadReport, texts: Map<string, string>): Placer {
-  const pages = [...(embed?.project?.pages() ?? [])]
+function placer(pages: Page[], report: KiCadReport, texts: Map<string, string>): Placer {
   const sheets = new Map<KiCadIssue, string | undefined>()
   const sheetOf = (issue: KiCadIssue) => {
     if (sheets.has(issue)) return sheets.get(issue)
@@ -79,18 +65,24 @@ function plural(n: number, word: string) {
   return `${n} ${word}${n === 1 ? '' : 's'}`
 }
 
+let focusCount = 0
+
 export default function KiCadChecks({
   source,
   file,
   sources,
-  embed,
+  design,
   hidden,
+  onMarkers,
+  onFocus,
 }: {
   source: FileSource
   file: HurtFile
   sources: { name: string; text: string }[]
-  embed: KiCanvasEmbed | null
+  design: Design | null
   hidden: boolean
+  onMarkers: (markers: DesignMarkers | undefined) => void
+  onFocus: (focus: DesignFocus) => void
 }) {
   const state = useLoad(
     ({ signal, progress }) => {
@@ -100,49 +92,32 @@ export default function KiCadChecks({
     [source.id, file.path],
   )
   const report = state.status === 'ready' ? state.value : null
-  const pending = useRef<KiCadIssue | null>(null)
-  const [loads, setLoads] = useState(0)
   const texts = useMemo(() => new Map(sources.map(({ name, text }) => [name, text])), [sources])
-  const place = useMemo(() => report && placer(embed, report, texts), [embed, report, texts, loads])
-
-  const paint = useCallback(() => {
-    if (!embed || !report || !place) return
-    const viewer = activeViewer(embed)
-    if (!viewer) return
-    const page = embed.project?.active_page
-    const markers = report.issues.flatMap((issue) => {
-      const at = issue.severity === 'exclusion' || !place.onPage(page, issue) ? null : located(issue)
-      return at ? [{ x: at.x!, y: at.y!, severity: issue.severity }] : []
-    })
-    viewer.show_markers(markers)
-    const target = pending.current
-    const at = target && place.onPage(page, target) ? located(target) : null
-    if (target && at) {
-      pending.current = null
-      viewer.focus_point(at.x!, at.y!, target.severity)
-    }
-  }, [embed, report, place])
+  const boardFile = sources.find((s) => s.name.endsWith('.kicad_pcb'))?.name
+  const pages = useMemo(() => pagesOf(design, boardFile), [design, boardFile])
+  const place = useMemo(() => report && placer(pages, report, texts), [pages, report, texts])
 
   useEffect(() => {
-    if (!embed) return
-    const loaded = () => setLoads((n) => n + 1)
-    embed.addEventListener('kicanvas:load', loaded)
-    return () => embed.removeEventListener('kicanvas:load', loaded)
-  }, [embed])
-
-  useEffect(() => {
-    paint()
-    return () => {
-      if (embed?.isConnected) activeViewer(embed)?.show_markers([])
+    if (!report || !place) return
+    const markers: DesignMarkers = { board: [], sheets: {} }
+    for (const issue of report.issues) {
+      if (issue.severity === 'exclusion') continue
+      const at = located(issue)
+      const page = place.pageFor(issue)
+      if (!at || !page) continue
+      const marker: Marker = { x: at.x!, y: at.y!, severity: issue.severity }
+      if (page.type === 'pcb') markers.board.push(marker)
+      else (markers.sheets[page.sheet_path] ??= []).push(marker)
     }
-  }, [embed, paint])
+    onMarkers(markers)
+    return () => onMarkers(undefined)
+  }, [report, place, onMarkers])
 
   const focus = (issue: KiCadIssue) => {
     const page = place?.pageFor(issue)
-    if (!embed || !page) return
-    pending.current = issue
-    if (embed.project?.active_page === page) paint()
-    else embed.project?.set_active_page(page)
+    const at = located(issue)
+    if (!page || !at) return
+    onFocus({ page: page.type === 'pcb' ? 'board' : page.sheet_path, x: at.x!, y: at.y!, n: ++focusCount })
   }
 
   return (

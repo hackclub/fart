@@ -452,7 +452,12 @@ export class Net {
     name: string;
 
     constructor(expr: Parseable) {
-        // (net 2 "+3V3")
+        // (net 2 "+3V3"), or (net "+3V3") from KiCad 10, which dropped net numbers.
+        const parts = expr as unknown[];
+        if (parts.length === 2 && typeof parts[1] === "string") {
+            this.name = parts[1];
+            return;
+        }
         Object.assign(
             this,
             parse_expr(
