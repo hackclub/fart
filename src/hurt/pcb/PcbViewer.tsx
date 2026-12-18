@@ -48,8 +48,11 @@ export default function PcbViewer({
   tools,
   children,
   initial,
+  initialSheet,
   markers,
   focus,
+  selectedParts,
+  onPickPart,
 }: {
   design: Design
   title: ReactNode
@@ -57,8 +60,11 @@ export default function PcbViewer({
   tools?: ReactNode
   children?: ReactNode
   initial?: 'board' | 'schematic'
+  initialSheet?: number
   markers?: DesignMarkers
   focus?: DesignFocus | null
+  selectedParts?: number[] | null
+  onPickPart?: (part: number | null) => void
 }) {
   const hasBoard = Boolean(design.board && design.board.items.length + design.board.holes.length > 0)
   const hasSchematic = Boolean(design.schematic?.sheets.length)
@@ -67,7 +73,7 @@ export default function PcbViewer({
   )
   const [flipped, setFlipped] = useState(false)
   const [fills, setFills] = useState(true)
-  const [sheet, setSheet] = useState(0)
+  const [sheet, setSheet] = useState(initialSheet ?? 0)
   const [point, setPoint] = useState<FocusPoint | null>(null)
 
   useEffect(() => {
@@ -134,6 +140,8 @@ export default function PcbViewer({
             controls={{ flipped, fills }}
             markers={markers?.board}
             focus={focus?.page === 'board' ? point : null}
+            selectedParts={selectedParts}
+            onPickPart={onPickPart}
           />
         ) : design.schematic ? (
           <SheetPane

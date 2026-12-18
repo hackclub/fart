@@ -49,6 +49,8 @@ export interface FzWire {
   y2: number
   color: string
   width: number
+  // The view layer it is drawn on, such as copper0trace (the bottom) or copper1trace (the top) for a PCB trace.
+  layer: string
 }
 
 export interface FzItem {
@@ -61,6 +63,15 @@ export interface FzItem {
   h: number
   matrix: Matrix
   svg?: string
+  // Connector ids, such as connector0, to the names the part gives them.
+  connectors?: Record<string, string>
+  // The part's own layer ids in this view, from its fzp.
+  layers?: string[]
+  // The view layer the part sits on, such as copper0 for a through-hole part.
+  layer?: string
+  properties?: Record<string, string>
+  // A via or a drilled hole, which Fritzing draws from its size alone, in millimetres.
+  hole?: { drill: number; ring: number; via: boolean }
 }
 
 export interface FzScene {
@@ -85,7 +96,9 @@ export interface FzResult {
 interface FzpInfo {
   title: string
   images: Partial<Record<FritzingView, string>>
+  layers: Partial<Record<FritzingView, string[]>>
   properties: Record<string, string>
+  connectors: Record<string, string>
 }
 
 const decoder = new TextDecoder()
@@ -151,6 +164,7 @@ function parseSketch(text: string) {
         y2: y + attr(g, 'y2'),
         color: extras?.getAttribute('color') || (view === 'pcbView' ? '#f7bd13' : '#404040'),
         width: (attr(extras, 'mils', 22.2222) / 1000) * DPI,
+        layer: el?.getAttribute('layer') ?? '',
       })
       continue
     }
@@ -187,31 +201,46 @@ function parseSketch(text: string) {
 function parseFzp(text: string): FzpInfo | null {
   const root = text ? xml(text) : null
   if (!root) return null
-  const info: FzpInfo = { title: child(root, 'title')?.textContent?.trim() ?? '', images: {}, properties: {} }
+  const info: FzpInfo = {
+    title: child(root, 'title')?.textContent?.trim() ?? '',
+    images: {},
+    layers: {},
+    properties: {},
+    connectors: {},
+  }
   for (const p of child(root, 'properties')?.children ?? [])
     info.properties[p.getAttribute('name') ?? ''] = p.textContent?.trim() ?? ''
   for (const view of VIEWS) {
-    const image = child(child(child(root, 'views'), view), 'layers')?.getAttribute('image')
+    const layers = child(child(child(root, 'views'), view), 'layers')
+    const image = layers?.getAttribute('image')
     if (image) info.images[view] = image
+    info.layers[view] = [...(layers?.children ?? [])].map((l) => l.getAttribute('layerId') ?? '').filter(Boolean)
+  }
+  for (const c of child(root, 'connectors')?.children ?? []) {
+    const id = c.getAttribute('id')
+    if (id) info.connectors[id] = c.getAttribute('name') ?? ''
   }
   return info
 }
 
-function svgLength(raw: string | undefined) {
+// Plain numbers and px are 90 to the inch, as Fritzing reads them, except in Illustrator's files, which use 72.
+function svgLength(raw: string | undefined, px: number) {
   const n = parseFloat(raw ?? '')
   if (!Number.isFinite(n)) return NaN
   if (/in$/i.test(raw!)) return n * DPI
   if (/mm$/i.test(raw!)) return (n / 25.4) * DPI
   if (/cm$/i.test(raw!)) return (n / 2.54) * DPI
   if (/pt$/i.test(raw!)) return (n / 72) * DPI
-  return n
+  return n * px
 }
 
 function svgSize(svg: string) {
-  const tag = /<svg\b[^>]*>/i.exec(svg.slice(0, 8000))?.[0] ?? ''
+  const head = svg.slice(0, 8000)
+  const tag = /<svg\b[^>]*>/i.exec(head)?.[0] ?? ''
   const read = (name: string) => new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, 'i').exec(tag)?.[1]
-  let w = svgLength(read('width'))
-  let h = svgLength(read('height'))
+  const px = /Adobe Illustrator/i.test(head) ? DPI / 72 : 1
+  let w = svgLength(read('width'), px)
+  let h = svgLength(read('height'), px)
   const box = read('viewBox')
     ?.trim()
     .split(/[\s,]+/)
@@ -223,8 +252,44 @@ function svgSize(svg: string) {
   return w > 0 && h > 0 && w < 1e6 && h < 1e6 ? { w, h } : null
 }
 
+function millimetres(value: string | undefined) {
+  const n = parseFloat(value ?? '')
+  if (!Number.isFinite(n)) return NaN
+  if (/in$/i.test(value!.trim())) return n * 25.4
+  if (/mil$/i.test(value!.trim())) return n * 0.0254
+  return n
+}
+
+// Fritzing makes the footprints of its generic DIP chips in code (MysteryPart::makePcbDipSvg); this draws the same.
+function dipFootprint(moduleId: string) {
+  const match = /^(?:generic_ic_dip|mystery_part_dip)_(\d+)_(\d+)mil/i.exec(moduleId)
+  if (!match) return null
+  const pins = Number(match[1])
+  if (!(pins >= 4 && pins <= 128)) return null
+  const spacing = Number(match[2])
+  const width = 120 + spacing
+  const height = (100 * pins) / 2 + 20
+  const center = width / 2
+  let svg =
+    `<svg xmlns='http://www.w3.org/2000/svg' width='${width / 1000}in' height='${height / 1000}in' viewBox='0 0 ${width} ${height}'>` +
+    `<g id='silkscreen'>` +
+    `<line stroke='black' stroke-width='10' x1='10' x2='10' y1='10' y2='${height - 10}'/>` +
+    `<line stroke='black' stroke-width='10' x1='10' x2='${width - 10}' y1='${height - 10}' y2='${height - 10}'/>` +
+    `<line stroke='black' stroke-width='10' x1='${width - 10}' x2='${width - 10}' y1='${height - 10}' y2='10'/>` +
+    `<line stroke='black' stroke-width='10' x1='10' x2='${center - 50}' y1='10' y2='10'/>` +
+    `<line stroke='black' stroke-width='10' x1='${center + 50}' x2='${width - 10}' y1='10' y2='10'/>` +
+    `</g><g id='copper1'><g id='copper0'>` +
+    `<rect fill='none' height='55' stroke='rgb(255, 191, 0)' stroke-width='20' width='55' x='32.5' y='32.5'/>`
+  const circle = (x: number, y: number, i: number) =>
+    `<circle cx='${x}' cy='${y}' fill='none' id='connector${i}pin' r='27.5' stroke='rgb(255, 191, 0)' stroke-width='20'/>`
+  for (let i = 0, y = 60; i < pins / 2; i++, y += 100) svg += circle(60, y, i) + circle(width - 60, y, pins - 1 - i)
+  return `${svg}</g></g></svg>`
+}
+
 function corePath(fzpPath: string) {
   if (/partfactory/i.test(fzpPath) || fzpPath.startsWith(':/resources/')) return null
+  // Sketches that ship with Fritzing name their parts' files without a folder.
+  if (/^[^/:]+\.fzp$/i.test(fzpPath)) return `core/${fzpPath}`
   return /(?:^|\/)((?:core|obsolete|contrib)\/[^/]+\.fzp)$/i.exec(fzpPath)?.[1] ?? null
 }
 
@@ -332,7 +397,19 @@ export async function loadFritzing(bytes: ArrayBuffer): Promise<FzResult> {
         const size = svg && svgSize(svg)
         if (!svg || !size) continue
         const items: FzItem[] = [
-          { kind: 'image', label: info.title, x: 0, y: 0, z: 0, w: size.w, h: size.h, matrix: IDENTITY, svg },
+          {
+            kind: 'image',
+            label: info.title,
+            x: 0,
+            y: 0,
+            z: 0,
+            w: size.w,
+            h: size.h,
+            matrix: IDENTITY,
+            svg,
+            connectors: info.connectors,
+            layers: info.layers[view],
+          },
         ]
         scenes.push({ view, items, wires: [], bounds: bounded(items, [])! })
       }
@@ -389,18 +466,45 @@ export async function loadFritzing(bytes: ArrayBuffer): Promise<FzResult> {
         (view !== 'schematicView' && at.layer.startsWith('schematic'))
       )
         continue
-      const title = fzps.get(inst.moduleId)?.info.title || inst.moduleId
+      const info = fzps.get(inst.moduleId)?.info
+      const title = info?.title || inst.moduleId
       const label = inst.label || title
+      const drilled = /^(Via|Hole)ModuleID$/.exec(inst.moduleId)
+      if (drilled) {
+        const [drill, ring] = (inst.properties['hole size'] ?? '').split(',').map(millimetres)
+        if (view !== 'pcbView' || !(drill > 0)) continue
+        const across = ((drill + 2 * (ring || 0)) / 25.4) * DPI
+        const hole = { drill, ring: ring || 0, via: drilled[1] === 'Via' }
+        items.push({ kind: 'image', label, x: at.x, y: at.y, z: at.z, w: across, h: across, matrix: at.matrix, hole })
+        continue
+      }
       if (view === 'pcbView' && /RectanglePCBModuleID$/i.test(inst.moduleId)) {
         const w = (parseFloat(inst.properties.width) / 25.4) * DPI
         const h = (parseFloat(inst.properties.height) / 25.4) * DPI
         if (w > 0 && h > 0) items.push({ kind: 'board', label, x: at.x, y: at.y, z: -1, w, h, matrix: at.matrix })
         continue
       }
-      const svg = svgs.get(`${inst.moduleId}|${view}`)
+      // Logos keep their drawing in the sketch, on the one silkscreen layer they are placed on.
+      const logo = !svgs.get(`${inst.moduleId}|${view}`) && inst.properties.shape?.trimStart().startsWith('<')
+      const dip = view === 'pcbView' && !logo ? dipFootprint(inst.moduleId) : null
+      const svg = logo ? inst.properties.shape : (svgs.get(`${inst.moduleId}|${view}`) ?? dip)
       const size = svg && svgSize(svg)
       if (svg && size)
-        items.push({ kind: 'image', label, x: at.x, y: at.y, z: at.z, w: size.w, h: size.h, matrix: at.matrix, svg })
+        items.push({
+          kind: 'image',
+          label,
+          x: at.x,
+          y: at.y,
+          z: at.z,
+          w: size.w,
+          h: size.h,
+          matrix: at.matrix,
+          svg,
+          connectors: info?.connectors,
+          layers: logo ? [at.layer] : dip ? ['silkscreen', 'copper0', 'copper1'] : info?.layers[view],
+          layer: at.layer,
+          properties: { ...info?.properties, ...inst.properties },
+        })
       else items.push({ kind: 'box', label, x: at.x, y: at.y, z: at.z, w: 60, h: 30, matrix: at.matrix })
     }
     if (view === 'breadboardView')
