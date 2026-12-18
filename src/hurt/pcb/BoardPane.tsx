@@ -49,7 +49,7 @@ function describe(board: Board, picked: NonNullable<Picked>) {
         detail: `${item.shape.t === 'line' && item.shape.w > 0 ? `${item.shape.w.toFixed(3).replace(/\.?0+$/, '')} mm on ` : ''}${where}`,
       }
     case 'zone':
-      return { title: item.shape.t === 'line' ? 'Zone outline' : 'Filled zone', detail: where }
+      return { title: item.shape.t === 'line' && item.shape.w === 0 ? 'Zone outline' : 'Filled zone', detail: where }
     case 'text':
       return { title: part ? `Text of ${part}` : 'Text', detail: where }
     default:

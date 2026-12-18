@@ -62,10 +62,11 @@ function labels(uf: UnionFind, count: number, keep: (i: number) => boolean) {
 export function connect(board: Board): Connectivity {
   const { items, holes, layers } = board
   const n = items.length
-  // A zone drawn only as its outline, as KiCad draws an unfilled zone, has no copper of its own.
+  // A zone drawn only as its hairline outline, as KiCad draws an unfilled zone, has no copper of its own.
   const copper = (i: number) => {
     const item = items[i]
-    return layers[item.layer]?.kind === 'copper' && !item.clear && !(item.kind === 'zone' && item.shape.t === 'line')
+    const outline = item.kind === 'zone' && item.shape.t === 'line' && item.shape.w === 0
+    return layers[item.layer]?.kind === 'copper' && !item.clear && !outline
   }
   const uf = new UnionFind(n + holes.length)
   const byLayer = new Map<number, number[]>()

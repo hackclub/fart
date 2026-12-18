@@ -16,6 +16,7 @@
     "dev:server": "node --watch server/index.ts"
   },
   "dependencies": {
+    "@countertype/clipper2-ts": "1.5.4",
     "@tracespace/core": "5.0.0-alpha.0",
     "@tracespace/identify-layers": "5.0.0-alpha.0",
     "@tracespace/parser": "5.0.0-alpha.0",

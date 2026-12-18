@@ -4,6 +4,8 @@ import { readDesign, type DesignFile } from '../../pcb/load'
 import type { EagleDesign } from '../../pcb/formats/eagle'
 
 const MAX_BYTES = 64 * 1024 * 1024
+// Bumped when the Eagle reader changes what it makes, so cached designs are read again.
+const READER = 2
 const COMPANION: Record<string, string> = { brd: 'sch', sch: 'brd' }
 
 export type { EagleDesign, EagleInfo, EaglePart } from '../../pcb/formats/eagle'
@@ -33,7 +35,7 @@ export async function loadEagle(
 ) {
   if (file.size > MAX_BYTES) throw new Error('This Eagle file is too large to draw in the browser.')
   const other = companion(source, file)
-  const key = `${source.id}|${file.path}${other ? `|${other.path}` : ''}`
+  const key = `${READER}|${source.id}|${file.path}${other ? `|${other.path}` : ''}`
   const design = await readDesign(
     'eagle',
     key,

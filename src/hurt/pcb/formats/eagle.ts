@@ -23,6 +23,7 @@ import {
   type Side,
 } from '../model'
 import { SCHEMATIC_COLORS } from '../palette'
+import { pourPolygons, type Pour, type PourPad } from './eaglePour'
 
 // Eagle XML boards, schematics and libraries read into the shared model. Eagle works in millimetres with y pointing up,
 // so every point is flipped on the way out; layers are mapped onto KiCad's names so the board takes KiCad's colours.
@@ -180,8 +181,8 @@ function roundRect(m: Matrix, w: number, h: number, r: number, dx = 0): Float64A
 }
 
 function octagon(m: Matrix, w: number, h: number): Float64Array {
-  // Eagle's octagon has flats a little under a third of the side long; a long octagon stretches along x.
-  const c = Math.min(w, h) * (1 - 1 / (1 + Math.SQRT2))
+  // A regular octagon's corners are cut back 1 - 1/√2 of its half width along each side; a long one stretches along x.
+  const c = (Math.min(w, h) / 2) * (2 - Math.SQRT2)
   const hw = w / 2
   const hh = h / 2
   const out: number[] = []
@@ -543,6 +544,52 @@ interface BoardCtx {
   part?: number
   padNets?: Map<string, number>
   resolve: (text: string) => string | null
+  // What the polygon pours keep clear of or join: every pad and via, and the restrict areas by copper layer.
+  pads: PourPad[]
+  restrict: Map<number, Shape[]>
+}
+
+function pourPad(
+  ctx: BoardCtx,
+  layer: number,
+  kind: 'pad' | 'via',
+  shape: Shape,
+  local: Matrix,
+  s: PadShape,
+  spoke: number,
+  thermals: boolean,
+  net: number | undefined,
+) {
+  if (layer < 0) return
+  const o: number[] = []
+  push(o, local, 0, 0)
+  push(o, local, 1, 0)
+  const pad: PourPad = {
+    layer,
+    kind,
+    shape,
+    x: o[0],
+    y: o[1],
+    ux: o[2] - o[0],
+    uy: o[3] - o[1],
+    hx: s.w / 2 + Math.abs(s.dx),
+    hy: s.h / 2,
+    spoke,
+    thermals,
+  }
+  if (net !== undefined) pad.net = net
+  ctx.pads.push(pad)
+}
+
+// tRestrict and bRestrict keep polygons off the top and bottom copper.
+function restrictArea(ctx: BoardCtx, eagle: number, shape: Shape) {
+  const n = ctx.flip ? (FLIP[eagle] ?? eagle) : eagle
+  const copper = n === 41 ? 1 : n === 42 ? 16 : 0
+  if (!copper || !ctx.layers.copper.includes(copper)) return
+  const layer = ctx.layers.index(copper)
+  const list = ctx.restrict.get(layer) ?? []
+  list.push(shape)
+  ctx.restrict.set(layer, list)
 }
 
 function layerOf(ctx: BoardCtx, eagle: number) {
@@ -569,7 +616,9 @@ function boardWire(ctx: BoardCtx, node: XNode, m: Matrix, net?: number) {
   const w = Math.max(0, num(node, 'width'))
   const copper = isCopper(eagle) && ctx.layers.layers[layer]?.kind === 'copper'
   const kind: ItemKind = copper && net !== undefined ? 'track' : 'graphic'
-  emit(ctx, layer, kind, { t: 'line', pts: new Float64Array(pts), w }, net !== undefined ? { net } : undefined)
+  const shape: Shape = { t: 'line', pts: new Float64Array(pts), w }
+  emit(ctx, layer, kind, shape, net !== undefined ? { net } : undefined)
+  restrictArea(ctx, eagle, shape)
 }
 
 function boardPolygon(ctx: BoardCtx, node: XNode, m: Matrix, net?: number) {
@@ -578,6 +627,7 @@ function boardPolygon(ctx: BoardCtx, node: XNode, m: Matrix, net?: number) {
   const ring = polygonRing(node, m)
   if (!ring) return
   const w = Math.max(0, num(node, 'width'))
+  restrictArea(ctx, eagle, { t: 'poly', rings: [ring] })
   if (net !== undefined || (isCopper(eagle) && ctx.part === undefined)) {
     // Eagle saves a copper pour's outline but not the copper it pours, so it is drawn as KiCad draws an unfilled zone.
     emit(ctx, layer, 'zone', { t: 'line', pts: closed(ring), w: 0 }, net !== undefined ? { net } : {})
@@ -597,6 +647,7 @@ function boardRect(ctx: BoardCtx, node: XNode, m: Matrix) {
   const local = multiply(m, placement((x1 + x2) / 2, (y1 + y2) / 2, parseRot(node.attrs.rot)))
   const ring = roundRect(local, Math.abs(x2 - x1), Math.abs(y2 - y1), 0)
   const layer = layerOf(ctx, eagle)
+  restrictArea(ctx, eagle, { t: 'poly', rings: [ring] })
   if (outlineOnly(eagle)) emit(ctx, layer, 'graphic', { t: 'line', pts: closed(ring), w: 0 })
   else emit(ctx, layer, 'graphic', { t: 'poly', rings: [ring] })
 }
@@ -606,6 +657,7 @@ function boardCircle(ctx: BoardCtx, node: XNode, m: Matrix) {
   const pts: number[] = []
   push(pts, m, num(node, 'x'), num(node, 'y'))
   let w = Math.max(0, num(node, 'width'))
+  restrictArea(ctx, eagle, { t: 'circle', x: pts[0], y: pts[1], r: num(node, 'radius'), w })
   if (w === 0 && outlineOnly(eagle)) w = 0.05
   emit(ctx, layerOf(ctx, eagle), 'graphic', { t: 'circle', x: pts[0], y: pts[1], r: num(node, 'radius'), w })
 }
@@ -682,7 +734,9 @@ function boardPad(ctx: BoardCtx, node: XNode, m: Matrix) {
   for (const n of layers.copper) {
     const s =
       n === 1 ? front : n === 16 ? back : { kind: 'circle' as const, w: innerD, h: innerD, r: innerD / 2, dx: 0 }
-    emit(ctx, layers.index(n), 'pad', padShape(local, s), tag)
+    const copper = padShape(local, s)
+    emit(ctx, layers.index(n), 'pad', copper, tag)
+    pourPad(ctx, layers.index(n), 'pad', copper, local, s, drill / 2, node.attrs.thermals !== 'no', net)
   }
   if (node.attrs.stop !== 'no') {
     const stop = clampRule(Math.min(top.w, top.h), rules.stop)
@@ -721,7 +775,10 @@ function boardSmd(ctx: BoardCtx, node: XNode, m: Matrix) {
     dx: 0,
   }
   const tag = net !== undefined ? { pad: name, net } : { pad: name }
-  emit(ctx, layer, 'pad', padShape(local, shape), tag)
+  const copper = padShape(local, shape)
+  emit(ctx, layer, 'pad', copper, tag)
+  const thermals = node.attrs.thermals !== 'no'
+  pourPad(ctx, layer, 'pad', copper, local, shape, Math.min(dx, dy) / 2, thermals, net)
   const bottom = eagle === 16
   if (node.attrs.stop !== 'no')
     emit(
@@ -780,7 +837,9 @@ function boardVia(ctx: BoardCtx, node: XNode, net: number) {
         : outerLayer && shape === 'octagon'
           ? { kind: 'octagon', w: d, h: d, r: 0, dx: 0 }
           : { kind: 'circle', w: d, h: d, r: d / 2, dx: 0 }
-    emit(ctx, layers.index(n), 'via', padShape(local, s), { net })
+    const copper = padShape(local, s)
+    emit(ctx, layers.index(n), 'via', copper, { net })
+    pourPad(ctx, layers.index(n), 'via', copper, local, s, drill / 2, true, net)
   }
   if (drill > rules.viaStopLimit || node.attrs.alwaysstop === 'yes') {
     const stop = clampRule(outer, rules.stop)
@@ -867,6 +926,49 @@ function finishBoard(board: Omit<Board, 'bounds'>): Board {
   return { ...board, parts, bounds }
 }
 
+// Everything a polygon pour keeps clear of or joins, and the clearances Eagle's design rules ask for.
+function pourInput(
+  ctx: BoardCtx,
+  xboard: XNode | undefined,
+  params: Map<string, string>,
+  signals: XNode[],
+  pours: Pour[],
+) {
+  const classes = new Map<number, Map<number, number>>()
+  for (const c of children(child(xboard, 'classes'), 'class')) {
+    const table = new Map<number, number>()
+    for (const clearance of children(c, 'clearance')) table.set(num(clearance, 'class'), num(clearance, 'value'))
+    classes.set(num(c, 'number'), table)
+  }
+  const netClasses = signals.map((signal) => num(signal, 'class'))
+  const edge = ctx.layers.layers.findIndex((l) => l.kind === 'edge')
+  return {
+    pours,
+    copper: ctx.items.filter(
+      (item) =>
+        ctx.layers.layers[item.layer].kind === 'copper' &&
+        item.kind !== 'pad' &&
+        item.kind !== 'via' &&
+        item.kind !== 'zone',
+    ),
+    pads: ctx.pads,
+    edges: edge < 0 ? [] : ctx.items.filter((item) => item.layer === edge).map((item) => item.shape),
+    holes: ctx.holes.filter((h) => !h.plated),
+    restrict: ctx.restrict,
+    rules: {
+      wireWire: length(params, 'mdWireWire', 8 * MIL),
+      wirePad: length(params, 'mdWirePad', 8 * MIL),
+      wireVia: length(params, 'mdWireVia', 8 * MIL),
+      copperDimension: length(params, 'mdCopperDimension', 40 * MIL),
+      thermalIsolate: length(params, 'slThermalIsolate', 10 * MIL),
+      thermalsForVias: ratio(params, 'slThermalsForVias', 0) !== 0,
+      // Eagle keeps the clearance between two net classes in the higher-numbered class.
+      classClearance: (a: number, b: number) => classes.get(Math.max(a, b))?.get(Math.min(a, b)) ?? 0,
+      netClass: (net: number | undefined) => (net === undefined ? 0 : (netClasses[net] ?? 0)),
+    },
+  }
+}
+
 function readBoard(root: XNode, title: string): { board: Board; parts: EaglePart[] } {
   const drawing = path(root, 'eagle', 'drawing')
   const xboard = child(drawing, 'board')
@@ -877,7 +979,16 @@ function readBoard(root: XNode, title: string): { board: Board; parts: EaglePart
     usedInnerLayers(xboard, params),
     setup.length === 0 || setup.includes(16),
   )
-  const ctx: BoardCtx = { layers, items: [], holes: [], rules: designRules(params), flip: false, resolve: (t) => t }
+  const ctx: BoardCtx = {
+    layers,
+    items: [],
+    holes: [],
+    rules: designRules(params),
+    flip: false,
+    resolve: (t) => t,
+    pads: [],
+    restrict: new Map(),
+  }
   const lookup = indexLibraries(child(xboard, 'libraries'))
   const notes: string[] = []
   const parts: Part[] = []
@@ -943,7 +1054,7 @@ function readBoard(root: XNode, title: string): { board: Board; parts: EaglePart
     ctx.resolve = (t) => t
   }
 
-  let pours = 0
+  const polygons: { node: XNode; net: number; pour: Pour }[] = []
   signals.forEach((signal, net) => {
     for (const node of signal.children) {
       if (node.name === 'wire') {
@@ -951,17 +1062,65 @@ function readBoard(root: XNode, title: string): { board: Board; parts: EaglePart
         else boardWire(ctx, node, IDENTITY, net)
       } else if (node.name === 'via') boardVia(ctx, node, net)
       else if (node.name === 'polygon') {
-        boardPolygon(ctx, node, IDENTITY, net)
-        pours++
+        const layer = ctx.layers.index(num(node, 'layer'))
+        const ring = polygonRing(node, IDENTITY)
+        if (!ring || layer < 0 || ctx.layers.layers[layer].kind !== 'copper') {
+          boardPolygon(ctx, node, IDENTITY, net)
+          continue
+        }
+        const pour = node.attrs.pour === 'hatch' ? 'hatch' : node.attrs.pour === 'cutout' ? 'cutout' : 'solid'
+        polygons.push({
+          node,
+          net,
+          pour: {
+            layer,
+            net,
+            netClass: num(signal, 'class'),
+            ring,
+            width: Math.max(0, num(node, 'width')),
+            isolate: Math.max(0, num(node, 'isolate')),
+            rank: num(node, 'rank', 1),
+            kind: pour,
+            spacing: num(node, 'spacing', 50 * MIL),
+            thermals: node.attrs.thermals !== 'no',
+            orphans: node.attrs.orphans === 'yes',
+          },
+        })
       }
+    }
+  })
+
+  const fills = polygons.length
+    ? pourPolygons(
+        pourInput(
+          ctx,
+          xboard,
+          params,
+          signals,
+          polygons.map((p) => p.pour),
+        ),
+      )
+    : []
+  let failed = 0
+  polygons.forEach(({ node, net, pour }, i) => {
+    const fill = fills[i]
+    if (fill?.length) for (const shape of fill) emit(ctx, pour.layer, 'zone', shape, { net })
+    else {
+      // A polygon that couldn't be poured, or poured nothing, or only cuts others, keeps its outline.
+      if (!fill && pour.kind !== 'cutout') failed++
+      boardPolygon(ctx, node, IDENTITY, net)
     }
   })
 
   if (missing)
     notes.push(`${plural(missing, 'part uses a package', 'parts use packages')} missing from the embedded libraries.`)
-  if (pours)
+  if (polygons.length)
     notes.push(
-      `Eagle doesn't save the copper its polygons pour, so ${pours === 1 ? 'the polygon is' : `the ${pours} polygons are`} drawn as outlines, as KiCad draws an unfilled zone.`,
+      `Eagle doesn't save the copper its polygons pour, so ${polygons.length === 1 ? 'it is' : 'they are'} poured again here as Eagle would; the copper may differ slightly from Eagle's.`,
+    )
+  if (failed)
+    notes.push(
+      `${plural(failed, 'polygon', 'polygons')} couldn't be poured, so ${failed === 1 ? 'it is' : 'they are'} drawn as outlines, as KiCad draws an unfilled zone.`,
     )
   if (!layers.layers.some((l) => l.kind === 'edge')) notes.push('No board outline was found.')
   const board = finishBoard({ title, layers: layers.layers, items: ctx.items, holes: ctx.holes, parts, nets, notes })
@@ -1612,6 +1771,8 @@ function readLibrary(root: XNode, title: string): Design & { parts: EaglePart[] 
       rules: designRules(new Map()),
       flip: false,
       resolve: (t) => t,
+      pads: [],
+      restrict: new Map(),
     }
     // Draw each package at the origin, then move it into place.
     const drawn = packages.slice(0, MAX_LIBRARY_ITEMS).map((pkg, i) => {
