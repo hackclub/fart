@@ -1,5 +1,23 @@
 import { plot, type Layer, type ReadResult } from '@tracespace/core'
-import { COMMENT, COORDINATE_FORMAT, createParser, DRILL, type GerberTree } from '@tracespace/parser'
+import {
+  CIRCLE,
+  CLEAR,
+  COMMENT,
+  COORDINATE_FORMAT,
+  createParser,
+  DRILL,
+  GRAPHIC,
+  LOAD_POLARITY,
+  REGION_MODE,
+  SEGMENT,
+  SHAPE,
+  TOOL_CHANGE,
+  TOOL_DEFINITION,
+  type GerberNode,
+  type GerberTree,
+  type GraphicType,
+  type Polarity,
+} from '@tracespace/parser'
 import {
   identifyLayers,
   SIDE_ALL,
@@ -22,10 +40,12 @@ import {
   shapeBounds,
   type Board,
   type BoardLayer,
+  type Bounds,
   type Hole,
   type Item,
   type Shape,
 } from '../model'
+import { cutAway } from './planes'
 
 const DRAWING_LAYER = /\.(gdd|gdl)$/i
 const OUTLINE_LAYER = /\.gm$/i
@@ -56,6 +76,100 @@ interface Parsed {
   read: ReadResult
   identities: Map<string, Identity>
 }
+
+// Tracespace's plotter ignores %LPC*%, so each polarity change gets a flash of a marker aperture, at the current point
+// and with the tool put back after it, that tells addTree which plotted shapes clear rather than add.
+const MARK_DIAMETER = { dark: 0.000123457, clear: 0.000234567 }
+const MARK_CODE = { dark: 'fart-polarity-dark', clear: 'fart-polarity-clear' }
+
+function markPolarity(tree: GerberTree) {
+  if (!tree.children.some((n) => n.type === LOAD_POLARITY && n.polarity === CLEAR)) return
+  const out: GerberNode[] = []
+  const defined = new Set<string>()
+  let tool: string | undefined
+  let region = false
+  let pending: Polarity | null = null
+  let modal: GraphicType = null
+  const mark = (polarity: Polarity) => {
+    const code = MARK_CODE[polarity]
+    if (defined.has(code)) out.push({ type: TOOL_CHANGE, code })
+    else {
+      out.push({ type: TOOL_DEFINITION, code, shape: { type: CIRCLE, diameter: MARK_DIAMETER[polarity] }, hole: null })
+      defined.add(code)
+    }
+    out.push({ type: GRAPHIC, graphic: SHAPE, coordinates: {} })
+    if (tool !== undefined) out.push({ type: TOOL_CHANGE, code: tool })
+  }
+  for (let node of tree.children) {
+    if (node.type === LOAD_POLARITY) {
+      if (region) pending = node.polarity
+      else mark(node.polarity)
+      continue
+    }
+    if (node.type === TOOL_DEFINITION || node.type === TOOL_CHANGE) tool = node.code
+    // The marker's flash would end a run of coordinate-only lines, so they say they are segments.
+    if (node.type === GRAPHIC) {
+      if (node.graphic === SEGMENT) modal = SEGMENT
+      else if (node.graphic !== null) modal = null
+      else if (modal === SEGMENT) node = { ...node, graphic: SEGMENT }
+    }
+    out.push(node)
+    if (node.type === REGION_MODE) {
+      region = node.region
+      if (!region && pending) {
+        mark(pending)
+        pending = null
+      }
+    }
+  }
+  tree.children = out
+}
+
+function markOf(shape: PlotShape): Polarity | null {
+  if (shape.type !== 'circle') return null
+  const d = shape.r * 2
+  if (Math.abs(d - MARK_DIAMETER.dark) < 1e-12) return 'dark'
+  if (Math.abs(d - MARK_DIAMETER.clear) < 1e-12) return 'clear'
+  return null
+}
+
+// Clear shapes take away from what the file drew before them, so they are cut out of those shapes here and every
+// later step sees plain copper.
+function applyClear(items: Item[]): Item[] {
+  const out: (Item | null)[] = []
+  const boxes: Bounds[] = []
+  let i = 0
+  while (i < items.length) {
+    if (!items[i].clear) {
+      out.push(items[i])
+      boxes.push(shapeBounds(items[i].shape))
+      i++
+      continue
+    }
+    const run: { shape: Shape; box: Bounds }[] = []
+    const all = emptyBounds()
+    for (; i < items.length && items[i].clear; i++) {
+      const box = shapeBounds(items[i].shape)
+      run.push({ shape: items[i].shape, box })
+      shapeBounds(items[i].shape, all)
+    }
+    for (let k = 0; k < out.length; k++) {
+      const item = out[k]
+      if (!item || !overlaps(boxes[k], all)) continue
+      const hits = run.filter((c) => overlaps(c.box, boxes[k]))
+      if (!hits.length) continue
+      const rest = cutAway(
+        [item.shape],
+        hits.map((c) => c.shape),
+      )
+      out[k] = rest ? { ...item, shape: rest } : null
+      if (rest) boxes[k] = shapeBounds(rest)
+    }
+  }
+  return out.filter((item): item is Item => item !== null)
+}
+
+const overlaps = (a: Bounds, b: Bounds) => a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY
 
 function parseLayer(text: string) {
   const parser = createParser()
@@ -111,6 +225,7 @@ function readLayers(files: { name: string; bytes: ArrayBuffer }[]): Parsed {
       if (!isLayerText(name, text)) return []
       const tree = parseLayer(text)
       if (tree.filetype === DRILL) keepCommentFormat(tree)
+      else markPolarity(tree)
       return [{ id: `layer-${i}`, filename: name, tree, x2: x2Identity(text) }]
     } catch {
       return []
@@ -218,46 +333,67 @@ function roundedRect(x: number, y: number, w: number, h: number, r: number, scal
   return new Float64Array(pts)
 }
 
-function plotShape(shape: PlotShape, scale: number, emit: (shape: Shape, clear: boolean) => void, erase = false) {
+function plotShape(shape: PlotShape, scale: number, emit: (shape: Shape) => void) {
   switch (shape.type) {
     case 'circle':
-      emit({ t: 'circle', x: shape.cx * scale, y: -shape.cy * scale, r: shape.r * scale, w: 0 }, erase)
+      emit({ t: 'circle', x: shape.cx * scale, y: -shape.cy * scale, r: shape.r * scale, w: 0 })
       break
     case 'rectangle':
-      emit({ t: 'poly', rings: [roundedRect(shape.x, shape.y, shape.xSize, shape.ySize, shape.r ?? 0, scale)] }, erase)
+      emit({ t: 'poly', rings: [roundedRect(shape.x, shape.y, shape.xSize, shape.ySize, shape.r ?? 0, scale)] })
       break
     case 'polygon':
-      emit({ t: 'poly', rings: [new Float64Array(shape.points.flatMap(([x, y]) => [x * scale, -y * scale]))] }, erase)
+      emit({ t: 'poly', rings: [new Float64Array(shape.points.flatMap(([x, y]) => [x * scale, -y * scale]))] })
       break
     case 'outline': {
       const rings = polylines(shape.segments, scale)
         .filter((r) => r.length >= 6)
         .map((r) => new Float64Array(r))
-      if (rings.length) emit({ t: 'poly', rings }, erase)
+      if (rings.length) emit({ t: 'poly', rings })
       break
     }
-    case 'layeredShape':
-      for (const part of shape.shapes) plotShape(part, scale, emit, Boolean(part.erase))
+    case 'layeredShape': {
+      // A macro's exposure-off parts only take away from the flash itself.
+      if (!shape.shapes.some((part) => part.erase)) {
+        for (const part of shape.shapes) plotShape(part, scale, emit)
+        break
+      }
+      let kept: Shape[] = []
+      for (const part of shape.shapes) {
+        const pieces: Shape[] = []
+        plotShape(part, scale, (s) => pieces.push(s))
+        if (!part.erase) kept.push(...pieces)
+        else if (kept.length) {
+          const rest = cutAway(kept, pieces)
+          kept = rest ? [rest] : []
+        }
+      }
+      kept.forEach(emit)
       break
+    }
   }
 }
 
 function addTree(tree: ImageTree, scale: number, layer: number, items: Item[]) {
+  const drawn: Item[] = []
+  let clear = false
+  const add = (kind: Item['kind'], shape: Shape) =>
+    drawn.push(clear ? { layer, kind, shape, clear } : { layer, kind, shape })
   for (const node of tree.children) {
     if (node.type === 'imageShape') {
-      plotShape(node.shape, scale, (shape, clear) =>
-        items.push(clear ? { layer, kind: 'pad', shape, clear } : { layer, kind: 'pad', shape }),
-      )
+      const mark = markOf(node.shape)
+      if (mark) clear = mark === 'clear'
+      else plotShape(node.shape, scale, (shape) => add('pad', shape))
     } else if (node.type === 'imagePath') {
       for (const line of polylines(node.segments, scale))
-        items.push({ layer, kind: 'track', shape: { t: 'line', pts: new Float64Array(line), w: node.width * scale } })
+        add('track', { t: 'line', pts: new Float64Array(line), w: node.width * scale })
     } else if (node.type === 'imageRegion') {
       const rings = polylines(node.segments, scale)
         .filter((r) => r.length >= 6)
         .map((r) => new Float64Array(r))
-      if (rings.length) items.push({ layer, kind: 'zone', shape: { t: 'poly', rings } })
+      if (rings.length) add('zone', { t: 'poly', rings })
     }
   }
+  items.push(...(drawn.some((item) => item.clear) ? applyClear(drawn) : drawn))
 }
 
 function addDrill(tree: ImageTree, scale: number, plated: boolean, holes: Hole[]) {

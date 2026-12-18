@@ -351,3 +351,13 @@ export function areaPieces(rings: Float64Array[]): Float64Array[][] {
   clipper.execute(ClipType.Union, FillRule.EvenOdd, tree)
   return islands(tree).map((island) => [fromPath(island.outer), ...island.holes.map(fromPath)])
 }
+
+// What is left of some shapes once others are cut out of them, as one filled shape.
+export function cutAway(shapes: Shape[], cuts: Shape[]): Shape | null {
+  const keep = new Grower()
+  for (const s of shapes) keep.add(s, 0)
+  const cut = new Grower()
+  for (const s of cuts) cut.add(s, 0)
+  const rest = Clipper.difference(Clipper.union(keep.paths(), FillRule.NonZero), cut.paths(), FillRule.NonZero)
+  return rest.length ? { t: 'poly', rings: rest.map(fromPath) } : null
+}
