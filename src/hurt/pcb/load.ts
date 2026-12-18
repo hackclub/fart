@@ -4,7 +4,7 @@ import { WorkerClient } from '../core/workers'
 import type { Connectivity } from './connect'
 import type { Board, Design } from './model'
 
-export type DesignFormat = 'kicad' | 'gerber' | 'eagle' | 'altium'
+export type DesignFormat = 'kicad' | 'gerber' | 'eagle' | 'altium' | 'easyeda'
 
 export interface DesignFile {
   name: string
@@ -16,20 +16,20 @@ const VERSION = 1
 const worker = new WorkerClient(pcbWorker, 'PCB reader')
 const jobs = new Map<string, Promise<Design>>()
 
-export function readDesign(
+export function readDesign<T extends Design = Design>(
   format: DesignFormat,
   key: string,
   files: () => Promise<DesignFile[]>,
   options: { title?: string; signal?: AbortSignal; onProgress?: (message: string) => void } = {},
-): Promise<Design> {
+): Promise<T> {
   const id = `pcb@${VERSION}|${format}|${key}`
-  let job = jobs.get(id)
+  let job = jobs.get(id) as Promise<T> | undefined
   if (!job) {
     job = (async () => {
-      const cached = await cacheGet<Design>(id)
+      const cached = await cacheGet<T>(id)
       if (cached) return cached
       const payload = await files()
-      const design = await worker.call<Design>(
+      const design = await worker.call<T>(
         format,
         { files: payload, title: options.title ?? '' },
         { signal: options.signal, onProgress: options.onProgress },

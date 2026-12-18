@@ -5,6 +5,7 @@ import type { Board, Design } from './model'
 import { readGerbers } from './formats/gerber'
 import { readEagle } from './formats/eagle'
 import { readAltium } from './formats/altium'
+import { readEasyEda } from './formats/easyeda'
 
 type Files = { name: string; bytes?: ArrayBuffer; text?: string }[]
 
@@ -34,6 +35,7 @@ serveWorker({
     return done(readEagle(sources))
   altium: async ({ files, title }, progress) => {
     progress('Reading the Altium files')
+  easyeda: async ({ files }, progress) => {
     const binary = (files as Files).map(({ name, bytes, text }) => ({
       name,
       bytes: bytes ?? (new TextEncoder().encode(text ?? '').buffer as ArrayBuffer),
@@ -44,6 +46,7 @@ serveWorker({
       if (error instanceof Error && error.constructor === Error) throw error
       throw new Error('This Altium file is damaged or uses a layout the viewer does not know.')
     }
+    return done(await readEasyEda(binary, progress))
   },
   connect: async ({ board }, progress) => {
     progress('Working out what is connected')
