@@ -24,6 +24,8 @@ import {
   type PadLayerShape,
   type PcbModel,
   type PcbPad,
+  type PcbText,
+  type PlaneConnect,
 } from '../../viewers/altium/pcb'
 import { readSchDoc, type SchDocument } from '../../viewers/altium/schematic'
 import type { Point } from '../../viewers/altium/records'
@@ -37,7 +39,6 @@ const MM = 0.0254
 const ARC_STEP = 6
 const EDGE_WIDTH = 0.1
 const PLANE_GAP = 0.02
-const TRUETYPE_CAPS = 0.66
 const OUTLINE_LAYER = /outline|board[ _-]?shape|edge[ _-]?cut|^edges?$/i
 
 const FIXED: Record<string, Omit<BoardLayer, 'label'>> = {
@@ -153,6 +154,123 @@ function padShape(x: number, y: number, rotation: number, layer: PadLayerShape, 
 }
 
 // Polygons around circles, with their edges (not just their corners) at least r from the centre.
+// Altium text laid out like KiCad's importer does: free text from its bottom left, frame text justified inside its
+// box (wrapped to the box's width), nudged for where KiCad's stroke font puts its baseline, then rotated about the
+// text's position. Knocked-out text also gets the box it is cleared from.
+function layoutText(t: PcbText, text: string) {
+  // TrueType heights are a whole line; KiCad scales them like this to its capitals.
+  const size = X(t.height) * (t.trueType ? (/arial/i.test(t.font) ? 0.63 : 0.5) : 1)
+  const thickness = t.trueType || !(t.strokeWidth > 0) ? size * 0.12 : X(t.strokeWidth)
+  const measure = (line: string) => {
+    let min = Infinity
+    let max = -Infinity
+    for (const pts of strokeText(line || ' ', 0, 0, { size, thickness }))
+      for (let i = 0; i < pts.length; i += 2) {
+        min = Math.min(min, pts[i])
+        max = Math.max(max, pts[i])
+      }
+    return Number.isFinite(min) ? max - min : 0
+  }
+  let h: 'left' | 'center' | 'right' = 'left'
+  let v: 'top' | 'center' | 'bottom' = 'bottom'
+  let dx = 0
+  let dy = 0
+  let body = text
+  const f = t.frame
+  const sign = t.mirrored ? -1 : 1
+  if (f) {
+    const width = Math.max(0, f.width - f.margin * 2)
+    const height = Math.max(0, f.height - f.margin * 2)
+    const j = f.justify >= 1 && f.justify <= 9 ? f.justify : 3
+    h = j <= 3 ? 'left' : j <= 6 ? 'center' : 'right'
+    v = (['top', 'center', 'bottom'] as const)[(j - 1) % 3]
+    dx = sign * (f.margin + (h === 'center' ? width / 2 : h === 'right' ? width : 0))
+    dy = f.margin + (v === 'top' ? height : v === 'center' ? height / 2 : 0)
+    // Word wrap at the box's width.
+    const room = X(width)
+    if (room > 0)
+      body = text
+        .split('\n')
+        .flatMap((paragraph) => {
+          const out: string[] = []
+          let current = ''
+          for (const word of paragraph.split(' ')) {
+            const next = current ? `${current} ${word}` : word
+            if (current && measure(next) > room) {
+              out.push(current)
+              current = word
+            } else current = next
+          }
+          out.push(current)
+          return out
+        })
+        .slice(0, 500)
+        .join('\n')
+  }
+  // KiCad's stroke font sits a little off the line Altium measures from.
+  const baseline = { top: 0.0407, center: -0.0355, bottom: -0.1225 }[v] * (size / MM)
+  const at = rotate(dx, dy + baseline, t.rotation)
+  let lines: Float64Array[]
+  try {
+    lines = strokeText(body, X(t.x + at.x), Y(t.y + at.y), {
+      size,
+      thickness,
+      angle: t.rotation,
+      h,
+      v,
+      mirror: t.mirrored,
+    })
+  } catch {
+    return null
+  }
+  let box: Float64Array | undefined
+  if (t.inverted) {
+    // The frame, or the text's own extent grown by the knockout margin, in the text's unrotated frame of reference.
+    let local: { x0: number; y0: number; x1: number; y1: number }
+    if (f) local = { x0: 0, y0: 0, x1: sign * f.width, y1: f.height }
+    else {
+      const m = t.inverted.margin
+      const w = measure(body) / MM
+      local = { x0: -sign * m, y0: -m - (size / MM) * 0.3, x1: sign * (w + m), y1: (size / MM) * 1.1 + m }
+    }
+    const corners = [
+      [local.x0, local.y0],
+      [local.x1, local.y0],
+      [local.x1, local.y1],
+      [local.x0, local.y1],
+    ].map(([x, y]) => {
+      const p = rotate(x, y, t.rotation)
+      return { x: t.x + p.x, y: t.y + p.y }
+    })
+    box = ring(corners)
+  }
+  return { lines, thickness, box }
+}
+
+// The air gap of a thermal relief: arcs around the hole, broken where the spokes cross (at 45° and every 90° from it,
+// or at 0° and 180° for two), as lines to clear from the plane.
+function thermalRelief(x: number, y: number, r: number, c: PlaneConnect): Shape[] {
+  const gap = X(c.gap)
+  const radius = r + X(c.expansion) + gap / 2
+  const spokes = c.entries === 2 ? [0, 180] : [45, 135, 225, 315]
+  const half = ((X(c.conductor) + gap) / 2 / radius) * (180 / Math.PI)
+  const out: Shape[] = []
+  spokes.forEach((a, i) => {
+    const from = a + half
+    const to = (spokes[i + 1] ?? spokes[0] + 360) - half
+    if (to <= from) return
+    const steps = Math.max(2, Math.ceil((to - from) / 10))
+    const pts = new Float64Array((steps + 1) * 2)
+    for (let k = 0; k <= steps; k++) {
+      const t = ((from + ((to - from) * k) / steps) * Math.PI) / 180
+      pts[k * 2] = x + Math.cos(t) * radius
+      pts[k * 2 + 1] = y - Math.sin(t) * radius
+    }
+    out.push({ t: 'line', pts, w: gap })
+  })
+  return out
+}
+
 function circleRing(x: number, y: number, r: number, steps = 16): Float64Array {
   r /= Math.cos(Math.PI / steps)
   const out = new Float64Array(steps * 2)
@@ -320,7 +438,8 @@ export function altiumBoard(model: PcbModel, title: string, parameters: Record<s
     const id = LAYER_ID_OF[name]
     const copper = stackOf.get(name)
     if (copper) index = copper.layer
-    else if (name === 'KEEPOUT' && OUTLINE_LAYER.test(label(id) ?? ''))
+    // EasyEDA's Altium exports put the board outline on the keep-out layer, whatever they call it.
+    else if (name === 'KEEPOUT' && (model.ascii || OUTLINE_LAYER.test(label(id) ?? '')))
       index = addLayer({ name: 'Edge.Cuts', kind: 'edge', side: 'none', label: label(id) })
     else if (FIXED[name]) index = addLayer({ ...FIXED[name], label: label(id) })
     else if (/^MECHANICAL\d+$/.test(name)) {
@@ -485,6 +604,7 @@ export function altiumBoard(model: PcbModel, title: string, parameters: Record<s
     y2?: number
     r: number
     reach?: number
+    via?: boolean
     net: number
     layers: Set<number>
   }[] = []
@@ -508,13 +628,13 @@ export function altiumBoard(model: PcbModel, title: string, parameters: Record<s
         if (outer || !removed(s.layer, X(cx), Y(cy), p.net, X(Math.min(p.mid.sx, p.mid.sy) / 2)))
           copper(s.layer, s.id === 1 ? p.top : s.id === 32 ? p.bottom : p.mid)
       }
-      opening('TOPSOLDER', p.top, maskGrow(p))
-      opening('BOTTOMSOLDER', p.bottom, maskGrow(p))
+      if (!p.tentTop) opening('TOPSOLDER', p.top, maskGrow(p))
+      if (!p.tentBottom) opening('BOTTOMSOLDER', p.bottom, maskGrow(p))
     } else if (p.layer === 'TOP' || p.layer === 'BOTTOM') {
       const top = p.layer === 'TOP'
       const shape = top ? p.top : p.bottom
       copper(stackOf.get(p.layer)!.layer, shape)
-      opening(top ? 'TOPSOLDER' : 'BOTTOMSOLDER', shape, maskGrow(p))
+      if (!(top ? p.tentTop : p.tentBottom)) opening(top ? 'TOPSOLDER' : 'BOTTOMSOLDER', shape, maskGrow(p))
       if (!(p.hole > 0)) opening(top ? 'TOPPASTE' : 'BOTTOMPASTE', shape, pasteGrow(p))
     } else if (isPlane(p.layer)) {
       const s = padShape(cx, cy, p.rotation, p.mid)
@@ -560,6 +680,16 @@ export function altiumBoard(model: PcbModel, title: string, parameters: Record<s
     }
     if (v.net >= 0 && v.net < nets.length) hole.net = v.net
     holes.push(hole)
+    // An untented side has a mask opening, unless one measured from the hole doesn't clear the via's ring.
+    const grow = v.maskExpansion ?? model.rules.mask
+    const opening = (v.maskFromHole ? v.hole : v.diameter) + grow * 2
+    if (opening > 0 && !(v.maskFromHole && opening <= v.diameter))
+      for (const [side, tented, name] of [
+        [1, v.tentTop, 'TOPSOLDER'],
+        [32, v.tentBottom, 'BOTTOMSOLDER'],
+      ] as const)
+        if (!tented && range.some((r) => r.id === side))
+          push(target(name), 'via', { t: 'circle', x: X(v.x), y: Y(v.y), r: X(opening / 2), w: 0 })
     holeNets.push({ ...hole, net: v.net, layers: new Set(range.map((s) => s.layer)) })
   }
 
@@ -572,32 +702,21 @@ export function altiumBoard(model: PcbModel, title: string, parameters: Record<s
       ? (special.get(text.slice(1).toLowerCase()) ?? text)
       : text.replace(/'\.(\w+)'/g, (whole, key: string) => special.get(key.toLowerCase()) ?? whole)
   for (const t of model.texts) {
-    if (!t.text.trim() || !(t.height > 0)) continue
-    // TrueType text is as tall as its whole line, about half again its capitals.
-    const size = X(t.height) * (t.trueType ? TRUETYPE_CAPS : 1)
-    const thickness = t.trueType || !(t.strokeWidth > 0) ? size * 0.12 : X(t.strokeWidth)
-    let lines: Float64Array[]
-    try {
-      lines = strokeText(expand(t.text).replace(/\r\n?/g, '\n'), X(t.x), Y(t.y), {
-        size,
-        thickness,
-        angle: t.rotation,
-        h: 'left',
-        v: 'bottom',
-        mirror: t.mirrored,
-      })
-    } catch {
+    const text = expand(t.text).replace(/\r\n?/g, '\n')
+    if (!text.trim() || !(t.height > 0)) continue
+    const laid = layoutText(t, text)
+    if (!laid) continue
+    const { lines, thickness, box } = laid
+    const layer = t.layer === 'KEEPOUT' ? margin() : t.layer === 'MULTILAYER' || isPlane(t.layer) ? -1 : target(t.layer)
+    const kind = kindOn(layer, 'graphic', 'text')
+    if (isPlane(t.layer)) {
+      for (const pts of lines) cut(t.layer, { t: 'line', pts, w: thickness })
       continue
     }
-    for (const pts of lines) {
-      const shape: Shape = { t: 'line', pts, w: thickness }
-      if (t.layer === 'KEEPOUT') push(margin(), 'graphic', shape)
-      else if (isPlane(t.layer)) cut(t.layer, shape)
-      else {
-        const layer = t.layer === 'MULTILAYER' ? -1 : target(t.layer)
-        push(layer, kindOn(layer, 'graphic', 'text'), shape, -1, part(t.component))
-      }
-    }
+    // Knocked-out text: a filled box with the letters cleared from it.
+    if (box) push(layer, kind, { t: 'poly', rings: [box] }, -1, part(t.component))
+    for (const pts of lines)
+      push(layer, kind, { t: 'line', pts, w: thickness }, -1, part(t.component), undefined, Boolean(box))
   }
 
   // The board outline from Board6, and board cutouts.
@@ -616,44 +735,57 @@ export function altiumBoard(model: PcbModel, title: string, parameters: Record<s
   for (const outline of edges) push(edgeLayer, 'graphic', { t: 'line', pts: closed(outline), w: EDGE_WIDTH })
 
   // Internal planes are negative in Altium: drawn shapes, other nets' holes (with the plane clearance) and the
-  // pullback from the board edge are where the copper isn't.
+  // pullback from the board edge are where the copper isn't. A plane is one net over the whole board, or split into
+  // regions of their own nets; same-net holes join it directly or through a thermal relief.
   const outline = model.outline.length > 2 ? model.outline : null
   for (const s of stack) {
     if (!s.plane) continue
     const planeName = model.planeNets[s.id]?.trim() ?? ''
-    const planeNet = nets.indexOf(planeName)
-    const multiple = /multiple nets/i.test(planeName)
     const layerLabel = label(s.id) ?? layers[s.layer].name
-    if (!outline) {
+    const splits = model.polygons.filter((p) => p.split && p.split.length > 2 && p.layer === LAYER_IDS[s.id])
+    const areas = splits.length
+      ? splits.map((p) => ({ outline: p.split!, net: p.net }))
+      : outline
+        ? [{ outline, net: nets.indexOf(planeName) }]
+        : []
+    if (!areas.length) {
       notes.push(`${layerLabel} is an internal plane, but the board has no outline to pour it in, so it is not drawn.`)
       continue
     }
-    if (multiple) notes.push(`${layerLabel} is split between several nets, so what it connects is not shown.`)
-    const clearance = model.rules.planeClearance
-    const antipads: Shape[] = []
-    const kept: { x: number; y: number; x2: number; y2: number; r: number }[] = []
+    if (!splits.length && /multiple nets/i.test(planeName))
+      notes.push(`${layerLabel} is split between several nets, so what it connects is not shown.`)
+    const clearance = X(model.rules.planeClearance)
+    const rings = areas.map((a) => ring(a.outline))
+    const kept = areas.map(() => [] as { x: number; y: number; x2: number; y2: number; r: number }[])
+    const removedCopper: Shape[] = []
     for (const h of holeNets) {
-      if (!h.layers.has(s.layer) || (planeNet >= 0 && h.net === planeNet)) continue
+      if (!h.layers.has(s.layer)) continue
+      const area = areas.findIndex((_, i) => insideRings([rings[i]], h.x, h.y))
+      const net = area >= 0 ? areas[area].net : -1
+      const slot = h.x2 !== undefined && h.y2 !== undefined
+      const connect = h.via ? model.rules.planeConnect.vias : model.rules.planeConnect.pads
+      if (net >= 0 && h.net === net && connect.style !== 'none') {
+        if (connect.style === 'relief' && !slot) removedCopper.push(...thermalRelief(h.x, h.y, h.r, connect))
+        continue
+      }
       // The plane's outline keeps just clear of the hole's ring, which joins copper on every layer it passes, so
       // working out what's connected sees the hole kept apart from the plane but not from its neighbours; the full
       // clearance is cut out on top of that.
       const keep = (h.reach ?? h.r) + PLANE_GAP
-      const r = Math.max(h.r + X(clearance), keep)
-      const slot = h.x2 !== undefined && h.y2 !== undefined
-      antipads.push(
+      const r = Math.max(h.r + clearance, keep)
+      removedCopper.push(
         slot
           ? { t: 'line', pts: new Float64Array([h.x, h.y, h.x2!, h.y2!]), w: r * 2 }
           : { t: 'circle', x: h.x, y: h.y, r, w: 0 },
       )
-      kept.push({ x: h.x, y: h.y, x2: h.x2 ?? h.x, y2: h.y2 ?? h.y, r: keep })
+      if (area >= 0) kept[area].push({ x: h.x, y: h.y, x2: h.x2 ?? h.x, y2: h.y2 ?? h.y, r: keep })
     }
-    const rings = [ring(outline), ...keepRings(kept)]
-    push(s.layer, 'zone', { t: 'poly', rings }, planeNet)
+    areas.forEach((a, i) => push(s.layer, 'zone', { t: 'poly', rings: [rings[i], ...keepRings(kept[i])] }, a.net))
     const pullback = X(model.planePullback[s.id] ?? 20)
-    if (pullback > 0)
+    if (pullback > 0 && outline)
       push(s.layer, 'zone', { t: 'line', pts: closed(outline), w: pullback * 2 }, -1, -1, undefined, true)
     for (const e of cutouts) push(s.layer, 'zone', { t: 'poly', rings: [ring(e)] }, -1, -1, undefined, true)
-    for (const shape of [...antipads, ...(planeCuts.get(s.layer) ?? [])])
+    for (const shape of [...removedCopper, ...(planeCuts.get(s.layer) ?? [])])
       push(s.layer, 'zone', shape, -1, -1, undefined, true)
   }
   if (offStack)

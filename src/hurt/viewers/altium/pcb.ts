@@ -34,6 +34,12 @@ export interface PcbVia {
   net: number
   from: string
   to: string
+  // A side without tenting has a mask opening: the via's diameter (or its hole's, when fromHole) grown by maskExpansion,
+  // or the rule's expansion when that is undefined.
+  tentTop: boolean
+  tentBottom: boolean
+  maskExpansion?: number
+  maskFromHole?: boolean
 }
 export type PadShape = 'round' | 'rect' | 'octagon' | 'roundrect'
 export interface PadLayerShape {
@@ -66,6 +72,8 @@ export interface PcbPad {
   paste: number
   maskMode: MaskMode
   mask: number
+  tentTop: boolean
+  tentBottom: boolean
 }
 export interface PcbFill extends Owned {
   x1: number
@@ -90,9 +98,15 @@ export interface PcbText {
   text: string
   mirrored: boolean
   trueType: boolean
+  font: string
   component: number
   isComment: boolean
   isDesignator: boolean
+  // A frame: text laid out inside a width x height box whose bottom left is (x, y), justified by `justify` (1-9:
+  // left top, left centre, left bottom, centre top… right bottom), inset by `margin`.
+  frame?: { width: number; height: number; justify: number; margin: number }
+  // Text knocked out of a filled box, grown by `margin` around the text (or filling its frame).
+  inverted?: { margin: number }
 }
 export interface PcbComponent {
   index: number
@@ -112,6 +126,17 @@ export interface PcbPolygon {
   layer: string
   net: number
   shelved: boolean
+  // A region of an internal plane, with its outline; the plane is that net's copper there.
+  split?: Point[]
+}
+// How a plane joins a same-net hole: directly, through a thermal relief (an air gap ring `gap` wide, `expansion` out
+// from the hole, crossed by `entries` spokes `conductor` wide), or not at all.
+export interface PlaneConnect {
+  style: 'direct' | 'relief' | 'none'
+  expansion: number
+  gap: number
+  conductor: number
+  entries: number
 }
 export interface PcbModel {
   kind: 'pcb'
@@ -123,7 +148,12 @@ export interface PcbModel {
   layerNext: Record<number, number>
   planeNets: Record<number, string>
   planePullback: Record<number, number>
-  rules: { planeClearance: number; mask: number; paste: number }
+  rules: {
+    planeClearance: number
+    mask: number
+    paste: number
+    planeConnect: { pads: PlaneConnect; vias: PlaneConnect }
+  }
   tracks: PcbTrack[]
   arcs: PcbArc[]
   vias: PcbVia[]
@@ -154,13 +184,24 @@ export const LAYER_IDS: Record<number, string> = {
 for (let i = 2; i <= 31; i++) LAYER_IDS[i] = `MID${i - 1}`
 for (let i = 39; i <= 54; i++) LAYER_IDS[i] = `PLANE${i - 38}`
 for (let i = 57; i <= 72; i++) LAYER_IDS[i] = `MECHANICAL${i - 56}`
+// Mechanical layers past 16 exist only as V7 ids; they're numbered 1000 + n here.
+export const MECHANICAL_V7 = 1000
+for (let n = 17; n <= 1024; n++) LAYER_IDS[MECHANICAL_V7 + n] = `MECHANICAL${n}`
 export const LAYER_ID_OF = Object.fromEntries(Object.entries(LAYER_IDS).map(([id, name]) => [name, Number(id)]))
 const layerName = (id: number) => LAYER_IDS[id] ?? `LAYER${id}`
 
 const UNIT = 10000
 const NONE = 0xffff
 const POINT_LIMIT = 2_000_000
-const DEFAULT_RULES = { planeClearance: 20, mask: 4, paste: 0 }
+const DIRECT: PlaneConnect = { style: 'direct', expansion: 20, gap: 10, conductor: 10, entries: 4 }
+const defaultRules = (): PcbModel['rules'] => ({
+  planeClearance: 20,
+  mask: 4,
+  paste: 0,
+  planeConnect: { pads: DIRECT, vias: DIRECT },
+})
+// Altium's newer layer ids, in which mechanical layer n is 0x01020000 + n; older ids stop at mechanical 16.
+const V7_MECHANICAL = 0x01020000
 // Pad size-and-shape subrecord: inner sizes (29 x 2 x 4), inner shapes (29), 1, hole shape (1), slot size (4),
 // slot rotation (8), hole offsets (32 x 2 x 4), 1, then 32 alternative shapes and 32 corner radius percentages.
 const SIZE_AND_SHAPE_LENGTH = 596
@@ -169,6 +210,7 @@ const HOLE_OFFSETS = 275
 const ALT_SHAPE_OFFSET = 532
 const ALT_ROUNDRECT = 9
 const ANSI = new TextDecoder('windows-1252')
+const UTF16 = new TextDecoder('utf-16le')
 
 class Reader {
   readonly view: DataView
@@ -297,7 +339,7 @@ function emptyModel(): PcbModel {
     layerNext: {},
     planeNets: {},
     planePullback: {},
-    rules: { ...DEFAULT_RULES },
+    rules: defaultRules(),
     tracks: [],
     arcs: [],
     vias: [],
@@ -321,6 +363,8 @@ function readBoard(m: PcbModel, board: Props) {
       else m.layerNext[Number(layer[1])] = Number(value)
       continue
     }
+    const v7 = /^LAYERV7_(\d+)NAME$/.exec(key)
+    if (v7) m.layerNames[MECHANICAL_V7 + 17 + Number(v7[1])] = value
     const plane = /^PLANE(\d+)NETNAME$/.exec(key)
     if (plane) m.planeNets[Number(plane[1]) + 38] = value
     const pullback = /^PLANE(\d+)PULLBACK$/.exec(key)
@@ -346,6 +390,30 @@ function readRules(m: PcbModel, rules: Props[]) {
   if (mask?.has('EXPANSION')) m.rules.mask = pcbLength(mask, 'EXPANSION')
   const paste = pick('PasteMaskExpansion')
   if (paste?.has('EXPANSION')) m.rules.paste = pcbLength(paste, 'EXPANSION')
+
+  // Plane connections: the first enabled rule by priority whose scope covers all pads, or all vias.
+  const connects = rules
+    .filter((r) => r.get('RULEKIND') === 'PlaneConnect' && (!r.has('ENABLED') || bool(r, 'ENABLED')))
+    .sort((a, b) => num(a, 'PRIORITY') - num(b, 'PRIORITY'))
+  const covers = (r: Props, what: RegExp) =>
+    [r.get('SCOPE1EXPRESSION') ?? 'All', r.get('SCOPE2EXPRESSION') ?? 'All'].every(
+      (e) => e.trim() === 'All' || what.test(e.trim()),
+    )
+  const connect = (r: Props | undefined): PlaneConnect => {
+    if (!r) return DIRECT
+    const style = (r.get('PLANECONNECTSTYLE') ?? 'Direct').toLowerCase()
+    return {
+      style: style === 'relief' ? 'relief' : style === 'noconnect' ? 'none' : 'direct',
+      expansion: pcbLength(r, 'RELIEFEXPANSION', 20),
+      gap: pcbLength(r, 'RELIEFAIRGAP', 10),
+      conductor: pcbLength(r, 'RELIEFCONDUCTORWIDTH', 10),
+      entries: num(r, 'RELIEFENTRIES', 4) === 2 ? 2 : 4,
+    }
+  }
+  m.rules.planeConnect = {
+    pads: connect(connects.find((r) => covers(r, /^(IsPad|InPadClass\('All Pads'\))$/i))),
+    vias: connect(connects.find((r) => covers(r, /^IsVia$/i))),
+  }
 }
 
 function readRuleRecords(stream: Uint8Array | null) {
@@ -379,6 +447,13 @@ function component(p: Props, index: number): PcbComponent {
 
 const index = (v: number) => (v === NONE ? -1 : v)
 
+// A primitive's V7 layer id at `at`, when it names a mechanical layer past 16 (the old one-byte id can't).
+function v7Layer(s: Reader, at: number, layer: string) {
+  if (s.bytes.length < at + 4) return layer
+  const id = s.view.getUint32(at, true)
+  return id > V7_MECHANICAL + 16 && id <= V7_MECHANICAL + 1024 ? `MECHANICAL${id - V7_MECHANICAL}` : layer
+}
+
 function header(s: Reader): Owned {
   const layer = layerName(s.u8())
   s.skip(1)
@@ -406,6 +481,7 @@ function readPad(r: Reader): PcbPad {
   r.sub()
   r.sub()
   const s = r.sub()
+  const flags = s.bytes[1] ?? 0
   const { layer, net, component } = header(s)
   const x = s.mil()
   const y = s.mil()
@@ -455,6 +531,8 @@ function readPad(r: Reader): PcbPad {
     paste,
     maskMode: maskModeValue,
     mask,
+    tentTop: (flags & 0x20) !== 0,
+    tentBottom: (flags & 0x40) !== 0,
   }
   if (r.left >= 4) {
     const extra = r.sub()
@@ -490,6 +568,8 @@ function readRegions(m: PcbModel, stream: Uint8Array | null, label: string, exte
       const holeCount = s.u16()
       s.skip(2)
       const props = s.props()
+      const v7 = /^MECHANICAL(\d+)$/i.exec(props.get('V7_LAYER') ?? '')
+      if (v7 && Number(v7[1]) > 16) owned.layer = `MECHANICAL${Number(v7[1])}`
       const ring = (count: number, ext: boolean) => {
         const pts: Point[] = []
         for (let i = 0; i < count && s.left > 0; i++) {
@@ -557,18 +637,24 @@ function readBinary(file: Cfb): PcbModel {
   readRules(m, readRuleRecords(data('Rules6')))
   m.nets = readLengthPrefixed(data('Nets6')).map((p) => p.get('NAME') ?? '')
   m.components = readLengthPrefixed(data('Components6')).map(component)
-  m.polygons = readLengthPrefixed(data('Polygons6')).map((p) => ({
-    layer: (p.get('LAYER') ?? '').toUpperCase(),
-    net: num(p, 'NET', -1),
-    shelved: bool(p, 'SHELVED'),
-  }))
+  m.polygons = readLengthPrefixed(data('Polygons6')).map(polygon)
+  const wideStrings = readWideStrings(data('WideStrings6'))
 
   eachRecord(
     data('Tracks6'),
     4,
     (r) => {
       const s = r.sub()
-      m.tracks.push({ ...header(s), x1: s.mil(), y1: s.mil(), x2: s.mil(), y2: s.mil(), width: s.mil() })
+      const h = header(s)
+      m.tracks.push({
+        ...h,
+        layer: v7Layer(s, 41, h.layer),
+        x1: s.mil(),
+        y1: s.mil(),
+        x2: s.mil(),
+        y2: s.mil(),
+        width: s.mil(),
+      })
     },
     m,
     'Tracks6',
@@ -578,7 +664,17 @@ function readBinary(file: Cfb): PcbModel {
     1,
     (r) => {
       const s = r.sub()
-      m.arcs.push({ ...header(s), cx: s.mil(), cy: s.mil(), r: s.mil(), start: s.f64(), end: s.f64(), width: s.mil() })
+      const h = header(s)
+      m.arcs.push({
+        ...h,
+        layer: v7Layer(s, 52, h.layer),
+        cx: s.mil(),
+        cy: s.mil(),
+        r: s.mil(),
+        start: s.f64(),
+        end: s.f64(),
+        width: s.mil(),
+      })
     },
     m,
     'Arcs6',
@@ -588,6 +684,7 @@ function readBinary(file: Cfb): PcbModel {
     3,
     (r) => {
       const s = r.sub()
+      const flags = s.bytes[1]
       s.skip(3)
       const net = index(s.u16())
       s.skip(8)
@@ -597,7 +694,23 @@ function readBinary(file: Cfb): PcbModel {
       const hole = s.mil()
       const from = s.left >= 2 ? layerName(s.u8()) : 'TOP'
       const to = s.left >= 1 ? layerName(s.u8()) : 'BOTTOM'
-      m.vias.push({ x, y, diameter, hole, net, from, to })
+      const via: PcbVia = {
+        x,
+        y,
+        diameter,
+        hole,
+        net,
+        from,
+        to,
+        tentTop: (flags & 0x20) !== 0,
+        tentBottom: (flags & 0x40) !== 0,
+      }
+      // Longer records carry the via's own mask expansion, used when its manual flag is set.
+      if (s.bytes.length > 74 && s.bytes[66] & 0x02) {
+        via.maskExpansion = s.i32At(54) / UNIT
+        via.maskFromHole = (s.bytes[67] & 0x01) !== 0
+      }
+      m.vias.push(via)
     },
     m,
     'Vias6',
@@ -607,7 +720,16 @@ function readBinary(file: Cfb): PcbModel {
     6,
     (r) => {
       const s = r.sub()
-      m.fills.push({ ...header(s), x1: s.mil(), y1: s.mil(), x2: s.mil(), y2: s.mil(), rotation: s.f64() })
+      const h = header(s)
+      m.fills.push({
+        ...h,
+        layer: v7Layer(s, 42, h.layer),
+        x1: s.mil(),
+        y1: s.mil(),
+        x2: s.mil(),
+        y2: s.mil(),
+        rotation: s.f64(),
+      })
     },
     m,
     'Fills6',
@@ -623,8 +745,7 @@ function readBinary(file: Cfb): PcbModel {
     5,
     (r) => {
       const s = r.sub()
-      const layer = layerName(s.u8())
-      s.skip(6)
+      s.skip(7)
       const component = index(s.u16())
       s.skip(4)
       const x = s.mil()
@@ -637,14 +758,40 @@ function readBinary(file: Cfb): PcbModel {
       const isComment = s.left > 0 && s.u8() !== 0
       const isDesignator = s.left > 0 && s.u8() !== 0
       let trueType = false
-      if (s.left > 2) {
-        s.skip(1)
-        trueType = s.u8() === 1
+      let font = ''
+      let wide = -1
+      let frame: PcbText['frame']
+      let inverted: PcbText['inverted']
+      const b = s.bytes
+      const n = b.length
+      if (n >= 123) {
+        trueType = b[43] === 1
+        font = UTF16.decode(b.subarray(46, 110)).split('\0')[0]
+        const margin = s.i32At(111) / UNIT
+        wide = s.view.getUint32(115, true)
+        const width = n >= 137 ? s.i32At(124) / UNIT : 0
+        const boxHeight = n >= 137 ? s.i32At(128) / UNIT : 0
+        const isFrame = n >= 240 ? b[230] !== 0 : width !== 0 && boxHeight !== 0
+        const offsetBorder = n >= 240 && b[231] !== 0
+        const justified = n >= 252 && b[240] !== 0
+        if (isFrame && width > 0 && boxHeight > 0)
+          frame = {
+            width,
+            height: boxHeight,
+            justify: justified ? b[132] : 3,
+            margin: offsetBorder && n >= 137 ? s.i32At(133) / UNIT : margin,
+          }
+        // Altium only knocks TrueType text out of a box.
+        if (trueType && (b[110] !== 0 || b[123] !== 0)) inverted = { margin }
       }
+      const layer = v7Layer(s, 226, layerName(b[0]))
       const t = r.sub()
-      const text = t.bytes.length ? t.shortString() : ''
+      const text = wideStrings.get(wide) ?? (t.bytes.length ? t.shortString() : '')
       m.texts.push({
         layer,
+        font,
+        frame,
+        inverted,
         component,
         x,
         y,
@@ -662,6 +809,32 @@ function readBinary(file: Cfb): PcbModel {
     'Texts6',
   )
   return m
+}
+
+function polygon(p: Props): PcbPolygon {
+  const out: PcbPolygon = {
+    layer: (p.get('LAYER') ?? '').toUpperCase(),
+    net: num(p, 'NET', -1),
+    shelved: bool(p, 'SHELVED'),
+  }
+  if (/split plane/i.test(p.get('POLYGONTYPE') ?? '')) out.split = vertexOutline(p)
+  return out
+}
+
+// Text too wide for its record's 8-bit string: an index, a byte length and UTF-16 text, for each string.
+function readWideStrings(stream: Uint8Array | null) {
+  const out = new Map<number, string>()
+  if (!stream) return out
+  const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength)
+  for (let o = 0; o + 8 <= stream.length && out.size < 100_000; ) {
+    const index = view.getUint32(o, true)
+    const length = view.getUint32(o + 4, true)
+    o += 8
+    if (length > stream.length - o) break
+    out.set(index, length > 2 ? UTF16.decode(stream.subarray(o, o + length - 2)) : '')
+    o += length
+  }
+  return out
 }
 
 function wideString(value: string | undefined) {
@@ -720,7 +893,7 @@ function readAscii(records: Props[]): PcbModel {
         m.nets.push(r.get('NAME') ?? '')
         break
       case 'Polygon':
-        m.polygons.push({ layer: L(r), net: num(r, 'NET', -1), shelved: bool(r, 'SHELVED') })
+        m.polygons.push(polygon(r))
         break
       case 'Track':
         m.tracks.push({
@@ -752,6 +925,13 @@ function readAscii(records: Props[]): PcbModel {
           net: num(r, 'NET', -1),
           from: (r.get('STARTLAYER') ?? 'TOP').toUpperCase(),
           to: (r.get('ENDLAYER') ?? 'BOTTOM').toUpperCase(),
+          tentTop: bool(r, 'TENTINGTOP'),
+          tentBottom: bool(r, 'TENTINGBOTTOM'),
+          ...(maskMode(r.get('SOLDERMASKEXPANSIONMODE') ?? 'Rule') === 'manual'
+            ? { maskExpansion: pcbLength(r, 'SOLDERMASKEXPANSION_MANUAL') }
+            : bool(r, 'CUSE') && r.has('CSE')
+              ? { maskExpansion: pcbLength(r, 'CSE') }
+              : {}),
         })
         break
       case 'Pad': {
@@ -778,6 +958,8 @@ function readAscii(records: Props[]): PcbModel {
           paste: pcbLength(r, 'PASTEMASKEXPANSION_MANUAL'),
           maskMode: maskMode(r.get('SOLDERMASKEXPANSIONMODE') ?? 'Rule'),
           mask: pcbLength(r, 'SOLDERMASKEXPANSION_MANUAL'),
+          tentTop: bool(r, 'TENTINGTOP'),
+          tentBottom: bool(r, 'TENTINGBOTTOM'),
         })
         break
       }
@@ -824,8 +1006,10 @@ function readAscii(records: Props[]): PcbModel {
           strokeWidth: pcbLength(r, 'WIDTH'),
           rotation: num(r, 'ROTATION'),
           mirrored: bool(r, 'MIRROR'),
-          trueType: /^1$|truetype/i.test(r.get('FONTKIND') ?? ''),
-          text: r.get('TEXT') ?? wideString(r.get('WIDESTRING')),
+          trueType: /^1$|truetype/i.test(r.get('FONTKIND') ?? '') || bool(r, 'USETTFONTS'),
+          font: r.get('FONTNAME') ?? '',
+          ...(bool(r, 'INVERTED') ? { inverted: { margin: pcbLength(r, 'INVERTEDTTTEXTBORDER') } } : {}),
+          text: wideString(r.get('WIDESTRING')) || (r.get('TEXT') ?? ''),
           component: num(r, 'COMPONENT', -1),
           isComment: bool(r, 'COMMENT'),
           isDesignator: bool(r, 'DESIGNATOR'),

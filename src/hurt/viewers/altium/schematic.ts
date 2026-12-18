@@ -55,8 +55,10 @@ const R = {
 
 const U = 0.254
 const POINT_LIMIT = 2_000_000
-const TEXT_PER_POINT = 0.1524
+// KiCad's importer: a font's SIZEn in Altium's 10 mil units, halved.
+const TEXT_PER_POINT = 0.127
 const PIN_TEXT = 1.27
+const PIN_DECORATION = 0.635
 const PIN_WIDTH = 0.1524
 const WIRE_WIDTH = 0.1524
 const BUS_WIDTH = 0.3048
@@ -115,6 +117,46 @@ function readRecords(bytes: Uint8Array) {
   const stream = container.file.read('FileHeader')
   if (!stream) throw new Error('This schematic has no FileHeader stream, so there is nothing to draw.')
   return readLengthPrefixed(stream)
+}
+
+type Io = 'input' | 'output' | 'bidi' | 'passive'
+// Altium's IOTYPE: unspecified, output, input, bidirectional.
+const IO: Record<number, Io> = { 1: 'output', 2: 'input', 3: 'bidi' }
+// KiCad's hierarchical label outlines, along the label away from its connection (u) and across it (v).
+const HIER_SHAPES: Record<Io, [number, number][]> = {
+  input: [
+    [0, 0],
+    [1, -1],
+    [2, -1],
+    [2, 1],
+    [1, 1],
+  ],
+  output: [
+    [2, 0],
+    [1, 1],
+    [0, 1],
+    [0, -1],
+    [1, -1],
+  ],
+  bidi: [
+    [2, 0],
+    [1, -1],
+    [0, 0],
+    [1, 1],
+  ],
+  passive: [
+    [0, -1],
+    [2, -1],
+    [2, 1],
+    [0, 1],
+  ],
+}
+
+function wirePoints(r: Props): Point[] {
+  const n = Math.max(0, Math.min(num(r, 'LOCATIONCOUNT'), 10000))
+  const out: Point[] = []
+  for (let i = 1; i <= n; i++) out.push({ x: coord(r, `X${i}`), y: coord(r, `Y${i}`) })
+  return out
 }
 
 function isRecord(r: Props, id: number) {
@@ -285,6 +327,11 @@ export function readSchDoc(
   }
 
   const links: SchDocument['links'] = []
+  // Where wires and buses end, to find which end of a port they meet.
+  const endKey = (p: Point) => `${Math.round(p.x * 100)},${Math.round(p.y * 100)}`
+  const wireEnds = new Set<string>()
+  for (const r of records)
+    if (isRecord(r, R.WIRE) || isRecord(r, R.BUS)) for (const p of wirePoints(r)) wireEnds.add(endKey(p))
 
   records.forEach((r, index) => {
     if (!visible(r)) return
@@ -431,7 +478,31 @@ export function readSchDoc(
         const length = coord(r, 'PINLENGTH')
         const a = at(r)
         const b = { x: a.x + dir.x * length, y: a.y + dir.y * length }
-        line([a, b], C.pin, PIN_WIDTH, 'pin', ink.part)
+        // KiCad's pin shapes for Altium's edge symbols: a bubble for an inverted pin, a wedge inside the body for a
+        // clock, a flag under the pin for active-low inputs and outputs.
+        const deco = PIN_DECORATION / U
+        const outer = num(r, 'SYMBOL_OUTEREDGE')
+        const across = { x: -dir.y, y: dir.x }
+        const off = (p: Point, along: number, side: number) => ({
+          x: p.x + dir.x * along + across.x * side,
+          y: p.y + dir.y * along + across.y * side,
+        })
+        let start = a
+        if (outer === 1) {
+          const centre = off(a, deco, 0)
+          emit(
+            { t: 'circle', x: px(centre.x), y: py(centre.y), r: PIN_DECORATION, w: PIN_WIDTH },
+            C.pin,
+            'pin',
+            ink.part,
+          )
+          start = off(a, deco * 2, 0)
+        } else if (outer === 4)
+          line([off(a, deco * 2, 0), off(a, deco * 2, deco), a], C.pin, PIN_WIDTH, 'pin', ink.part)
+        else if (outer === 17) line([off(a, 0, deco), off(a, deco * 2, 0)], C.pin, PIN_WIDTH, 'pin', ink.part)
+        if (num(r, 'SYMBOL_INNEREDGE') === 3)
+          line([off(a, 0, deco), off(a, -deco, 0), off(a, 0, -deco)], C.pin, PIN_WIDTH, 'pin', ink.part)
+        if (length > 0) line([start, b], C.pin, PIN_WIDTH, 'pin', ink.part)
         const pinName = (r.get('NAME') ?? '').replace(/\\/g, '')
         const number = r.get('DESIGNATOR') ?? ''
         if (ink.part >= 0) pins.push({ part: ink.part, number, name: pinName || undefined, x: px(b.x), y: py(b.y) })
@@ -620,24 +691,43 @@ export function readSchDoc(
     }
   }
 
+  // Ports as KiCad's hierarchical labels: the shape for their direction where a wire meets them, the name beyond it.
   function port(r: Props) {
     const c = at(r)
     const w = coord(r, 'WIDTH') || 40
-    const h = coord(r, 'HEIGHT') || 10
-    const style = num(r, 'STYLE')
-    const vertical = style >= 4
-    const kind = style % 4
-    const point = h / 2
-    const startPoint = kind === 1 || kind === 3
-    const endPoint = kind === 2 || kind === 3
-    // Along the port from its location, and across it.
-    const p = (a: number, s: number): Point => (vertical ? { x: c.x + s, y: c.y - a } : { x: c.x + a, y: c.y + s })
-    const outline: Point[] = startPoint ? [p(0, 0), p(point, -h / 2)] : [p(0, -h / 2)]
-    if (endPoint) outline.push(p(w - point, -h / 2), p(w, 0), p(w - point, h / 2))
-    else outline.push(p(w, -h / 2), p(w, h / 2))
-    outline.push(startPoint ? p(point, h / 2) : p(0, h / 2))
-    line(outline, C.labelHier, WIRE_WIDTH, 'label', -1, true)
-    text(p(w / 2, 0), r.get('NAME') ?? '', fontSize(r), C.labelHier, 'label', -1, vertical ? 1 : 0, 4)
+    const vertical = num(r, 'STYLE') >= 4
+    const end = vertical ? { x: c.x, y: c.y - w } : { x: c.x + w, y: c.y }
+    const atEnd = !wireEnds.has(endKey(c)) && wireEnds.has(endKey(end))
+    const from = atEnd ? end : c
+    const to = atEnd ? c : end
+    const length = Math.hypot(to.x - from.x, to.y - from.y) || 1
+    const away = { x: (to.x - from.x) / length, y: (to.y - from.y) / length }
+    hierLabel(from, away, IO[num(r, 'IOTYPE')] ?? 'passive', r.get('NAME') ?? '', fontSize(r), 'label')
+  }
+
+  // A hierarchical label's shape at `p` (KiCad's templates, in half text heights), running along `away`, then its text.
+  function hierLabel(p: Point, away: Point, io: Io, name: string, size: number, role: SchShape['role']) {
+    const half = size / 2 / U
+    const across = { x: -away.y, y: away.x }
+    const shape = HIER_SHAPES[io].map(([u, v]) => ({
+      x: p.x + (away.x * u + across.x * v) * half,
+      y: p.y + (away.y * u + across.y * v) * half,
+    }))
+    line(shape, C.labelHier, WIRE_WIDTH, role, -1, true)
+    const gap = 2 * half + (size * 0.3) / U
+    const vertical = Math.abs(away.y) > Math.abs(away.x)
+    const forward = vertical ? away.y > 0 : away.x > 0
+    // Justification 3 is left centre, 5 right centre; vertical text reads upwards.
+    text(
+      { x: p.x + away.x * gap, y: p.y + away.y * gap },
+      name,
+      size,
+      C.labelHier,
+      role,
+      -1,
+      vertical ? 1 : 0,
+      forward ? 3 : 5,
+    )
   }
 
   function sheetSymbol(r: Props, index: number) {
@@ -666,26 +756,15 @@ export function readSchDoc(
               : { x: c.x, y: c.y - d }
       const inward =
         side === 1 ? { x: -1, y: 0 } : side === 2 ? { x: 0, y: -1 } : side === 3 ? { x: 0, y: 1 } : { x: 1, y: 0 }
-      const across = { x: -inward.y, y: inward.x }
-      const s = 3
-      const flag = [
+      // KiCad draws a sheet pin's shape from inside the sheet, so an input points in and an output out.
+      const io = IO[num(e, 'IOTYPE')] ?? 'passive'
+      hierLabel(
         p,
-        { x: p.x + across.x * s, y: p.y + across.y * s },
-        { x: p.x + inward.x * 10 + across.x * s, y: p.y + inward.y * 10 + across.y * s },
-        { x: p.x + inward.x * 10 - across.x * s, y: p.y + inward.y * 10 - across.y * s },
-        { x: p.x - across.x * s, y: p.y - across.y * s },
-      ]
-      line(flag, C.labelHier, WIRE_WIDTH, 'sheet', -1, true)
-      const vertical = side === 2 || side === 3
-      text(
-        { x: p.x + inward.x * 12, y: p.y + inward.y * 12 },
+        inward,
+        io === 'input' ? 'output' : io === 'output' ? 'input' : io,
         e.get('NAME') ?? '',
-        Math.max(1, fontSize(e) * 0.9),
-        C.labelHier,
+        e.has('FONTID') ? fontSize(e) : fontSize(r),
         'sheet',
-        -1,
-        vertical ? 1 : 0,
-        side === 1 || side === 2 ? 5 : 3,
       )
     }
     const file = kids.find((k) => isRecord(k, R.FILE_NAME))?.get('TEXT') ?? ''
