@@ -1,6 +1,7 @@
 import { extractKiCad } from 'virtual:kicanvas-extract'
 import { serveWorker, transferablesOf } from '../core/workers'
 import { fillSheetNets } from './sheetNets'
+import { isLegacyLibrary, isLegacySchematic, readLegacySchematic } from './formats/kicadLegacy'
 import { connect } from './connect'
 import type { Board, Design } from './model'
 import { readGerbers } from './formats/gerber'
@@ -27,10 +28,18 @@ function done(design: Design) {
 }
 
 serveWorker({
-  kicad: async ({ files }, progress) => {
+  kicad: async ({ files, title }, progress) => {
     progress('Reading the KiCad files')
     const sources = (files as Files).map(({ name, bytes, text }) => ({ name, text: text ?? decoder.decode(bytes) }))
-    return done(await extractKiCad(sources))
+    const legacy = sources.filter((s) => isLegacySchematic(s.text) || isLegacyLibrary(s.text))
+    const modern = sources.filter((s) => !legacy.includes(s))
+    const design = modern.length ? await extractKiCad(modern) : { board: null, schematic: null }
+    if (!design.schematic && legacy.some((s) => isLegacySchematic(s.text)))
+      design.schematic = readLegacySchematic(
+        legacy,
+        (title as string | undefined) ?? design.board?.title ?? 'Schematic',
+      )
+    return done(design)
   },
   gerber: async ({ files, title }, progress) => {
     progress('Reading the Gerber files')

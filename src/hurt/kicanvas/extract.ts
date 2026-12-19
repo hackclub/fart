@@ -22,6 +22,7 @@ import { LayerSet as SchematicLayerSet } from "./viewers/schematic/layers";
 import { DrawingSheetPainter } from "./viewers/drawing-sheet/painter";
 import { schematicNets, type SheetNets } from "./nets";
 import { unescape_string } from "./kicad/common";
+import { boardVersion, KICAD6_BOARD, upgradeBoard } from "./legacy";
 import type { ViewLayer } from "./viewers/base/view-layers";
 import type {
     Board,
@@ -717,7 +718,19 @@ async function readSchematic(
 export async function extractKiCad(
     sources: { name: string; text: string }[],
 ): Promise<Design> {
-    const files = new Map(sources.map((s) => [s.name, s.text]));
+    const files = new Map(
+        sources.map((s) => {
+            const version = s.name.endsWith(".kicad_pcb")
+                ? boardVersion(s.text)
+                : 0;
+            return [
+                s.name,
+                version > 0 && version < KICAD6_BOARD
+                    ? upgradeBoard(s.text)
+                    : s.text,
+            ];
+        }),
+    );
     const project = new Project();
     await project.load(new MemoryFileSystem(files));
     const pcb = [...project.boards()][0];

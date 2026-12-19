@@ -125,12 +125,16 @@ export interface SheetLabel {
   name: string
   x: number
   y: number
+  // Global labels (the default) join across every sheet, local ones within their sheet, and hierarchical ones to the
+  // pin of the same name on their sheet's box in the parent.
+  scope?: 'global' | 'local' | 'hier'
 }
 
 export interface SheetLink {
   bbox: Bounds
   sheet: number
   name: string
+  pins?: { name: string; x: number; y: number }[]
 }
 
 export interface Sheet {
@@ -146,6 +150,8 @@ export interface Sheet {
   pins: SchPin[]
   links: SheetLink[]
   labels?: SheetLabel[]
+  // Sheet names from the root down, for naming nets of local labels as KiCad does.
+  namePath?: string[]
   bounds: Bounds
 }
 
@@ -153,6 +159,8 @@ export interface Schematic {
   title: string
   sheets: Sheet[]
   nets: string[]
+  // KiCad 5 names a net with no label after a pin's number alone; later versions use its name.
+  padNetNames?: boolean
   notes: string[]
 }
 

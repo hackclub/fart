@@ -12,7 +12,7 @@ export interface DesignFile {
   text?: string
 }
 
-const VERSION = 3
+const VERSION = 4
 const worker = new WorkerClient(pcbWorker, 'PCB reader')
 const jobs = new Map<string, Promise<Design>>()
 

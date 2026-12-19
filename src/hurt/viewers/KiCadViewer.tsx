@@ -11,16 +11,17 @@ import PcbViewer, { type DesignFocus, type DesignMarkers } from '../pcb/PcbViewe
 import { readDesign } from '../pcb/load'
 
 const SHEET_FILE = /\(property\s+"Sheet\s?file"\s+"([^"]+)"/g
-const FIRST_SUPPORTED_VERSION = 20211014
+const LEGACY_SHEET_FILE = /^F1\s+"([^"]+)"/gm
+const LEGACY_SCHEMATIC = /^\s*EESchema Schematic File/
 const BOARD_CONTENT = /\((footprint|module|segment|arc|via|zone|gr_\w+)\s/
 
 interface Bundle {
   sources: { name: string; text: string }[]
-  legacy: boolean
   missing: boolean
 }
 
 function isDesign(name: string, text: string) {
+  if (name.endsWith('.sch')) return LEGACY_SCHEMATIC.test(text)
   return /\.kicad_(sch|pcb)$/.test(name) ? text.trimStart().startsWith('(') : isJson(text)
 }
 
@@ -37,10 +38,6 @@ async function collect(source: FileSource, file: HurtFile, signal: AbortSignal):
   const read = async (path: string) => decodeText(await source.read(path, { signal })).text
   const root = await read(file.path)
   if (!root.trim()) throw new Error('This file is empty.')
-  const version = Number(root.match(/\(version\s+(\d+)\)/)?.[1] ?? 0)
-  const legacy =
-    root.startsWith('EESchema') || (file.ext !== 'kicad_pro' && version > 0 && version < FIRST_SUPPORTED_VERSION)
-  if (legacy) return { sources: [], legacy, missing: false }
   if (!isDesign(file.name, root)) throw new Error('This is not a KiCad file the viewer can read.')
   if (file.ext === 'kicad_pcb' && !BOARD_CONTENT.test(root)) throw new Error('This board has nothing drawn on it yet.')
 
@@ -55,6 +52,31 @@ async function collect(source: FileSource, file: HurtFile, signal: AbortSignal):
     }
   }
   if (file.ext === 'kicad_sch') enqueue(root)
+  // A KiCad 4 or 5 schematic: its sheets, each its own .sch, and the -cache.lib its symbols are drawn from.
+  const legacySheets = async (path: string) => {
+    const pending = [path]
+    while (pending.length) {
+      const next = pending.shift()!
+      const name = next.slice(file.dir ? file.dir.length + 1 : 0)
+      if (sources.has(name) && next !== file.path) continue
+      const text = next === file.path ? root : await read(next).catch(() => '')
+      if (!LEGACY_SCHEMATIC.test(text)) continue
+      sources.set(name, text)
+      for (const [, sheet] of text.matchAll(LEGACY_SHEET_FILE)) {
+        const child = resolvePath(file.dir, sheet)
+        if (source.byPath.has(child) && !sources.has(sheet)) pending.push(child)
+      }
+    }
+    const stem = path.replace(/\.sch$/, '')
+    const cache =
+      source.byPath.get(`${stem}-cache.lib`) ??
+      source.files.find((f) => f.dir === file.dir && f.name.endsWith('-cache.lib'))
+    if (cache) sources.set(cache.name, await read(cache.path))
+  }
+  if (file.ext === 'sch') {
+    sources.delete(file.name)
+    await legacySheets(file.path)
+  }
   const companions = ['kicad_pcb', 'kicad_sch', 'kicad_pro']
     .filter((ext) => ext !== file.ext)
     .flatMap((ext) => {
@@ -70,6 +92,9 @@ async function collect(source: FileSource, file: HurtFile, signal: AbortSignal):
     if (ext === 'kicad_sch') enqueue(text)
   })
 
+  const schematic = [...sources.keys()].some((name) => /\.(kicad_)?sch$/.test(name))
+  if (!schematic && file.ext !== 'sch' && source.byPath.has(`${base}.sch`)) await legacySheets(`${base}.sch`)
+
   while (queue.length > 0) {
     const text = queue.shift()!
     for (const [, sheet] of text.matchAll(SHEET_FILE)) {
@@ -83,8 +108,8 @@ async function collect(source: FileSource, file: HurtFile, signal: AbortSignal):
     }
   }
 
-  const missing = ![...sources.keys()].some((name) => /\.kicad_(sch|pcb)$/.test(name))
-  return { sources: [...sources].map(([name, text]) => ({ name, text })), legacy, missing }
+  const missing = ![...sources.keys()].some((name) => /\.(kicad_sch|kicad_pcb|sch)$/.test(name))
+  return { sources: [...sources].map(([name, text]) => ({ name, text })), missing }
 }
 
 export default function KiCadViewer(props: ViewerProps) {
@@ -96,7 +121,7 @@ export default function KiCadViewer(props: ViewerProps) {
     async ({ signal, progress }) => {
       progress(null, 'Reading KiCad files')
       const bundle = await collect(source, file, signal)
-      if (bundle.legacy || bundle.missing) return { bundle, design: null }
+      if (bundle.missing) return { bundle, design: null }
       const design = await readDesign('kicad', `${source.id}|${file.path}`, async () => bundle.sources, {
         signal,
         onProgress: (message) => progress(null, message),
@@ -109,13 +134,7 @@ export default function KiCadViewer(props: ViewerProps) {
   if (state.status === 'ready' && !state.value.design) {
     return (
       <div className="hurt-kicad">
-        <Failure
-          message={
-            state.value.bundle.legacy
-              ? 'This file is from KiCad 5 or older. The KiCad viewer reads KiCad 6 and newer, so here is its source.'
-              : 'There is no schematic or board with the same name next to this project, so here is its source.'
-          }
-        />
+        <Failure message="There is no schematic or board with the same name next to this project, so here is its source." />
         <TextViewer {...props} />
       </div>
     )
@@ -135,7 +154,7 @@ export default function KiCadViewer(props: ViewerProps) {
       design={design}
       title={file.name}
       meta={formatBytes(file.size)}
-      initial={file.ext === 'kicad_sch' ? 'schematic' : 'board'}
+      initial={file.ext === 'kicad_sch' || file.ext === 'sch' ? 'schematic' : 'board'}
       markers={markers}
       focus={focus}
       tools={

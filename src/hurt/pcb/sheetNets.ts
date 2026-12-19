@@ -37,8 +37,10 @@ export function fillSheetNets(schematic: Schematic) {
     if (ra !== rb) parent[rb] = ra
   }
   const byName = new Map<string, number>()
-  const labelNames = new Map<number, string>()
-  const sheets = schematic.sheets.map((sheet) => {
+  const labelNames = new Map<number, { name: string; rank: number }>()
+  const linkPins = new Map<string, number>()
+  const hier: { sheet: number; name: string; node: number }[] = []
+  const sheets = schematic.sheets.map((sheet, sheetIndex) => {
     const shapeNode = new Map<number, number>()
     const wires: { node: number; pts: Float64Array }[] = []
     const points = new Map<string, number>()
@@ -66,15 +68,30 @@ export function fillSheetNets(schematic: Schematic) {
       shapeNode.set(i, node)
       onWires(s.shape.x, s.shape.y, node)
     })
+    const prefix = sheet.namePath ? `/${sheet.namePath.map((n) => `${n}/`).join('')}` : ''
     for (const label of sheet.labels ?? []) {
       const node = add()
       at(label.x, label.y, node)
       onWires(label.x, label.y, node)
-      const other = byName.get(label.name)
-      if (other === undefined) byName.set(label.name, node)
+      if (label.scope === 'hier') {
+        hier.push({ sheet: sheetIndex, name: label.name, node })
+        labelNames.set(node, { name: prefix + label.name, rank: 1 })
+        continue
+      }
+      const local = label.scope === 'local'
+      const k = local ? `${sheetIndex}|${label.name}` : label.name
+      const other = byName.get(k)
+      if (other === undefined) byName.set(k, node)
       else join(other, node)
-      labelNames.set(node, label.name)
+      labelNames.set(node, local ? { name: prefix + label.name, rank: 2 } : { name: label.name, rank: 3 })
     }
+    for (const link of sheet.links)
+      for (const pin of link.pins ?? []) {
+        const node = add()
+        at(pin.x, pin.y, node)
+        onWires(pin.x, pin.y, node)
+        linkPins.set(`${link.sheet}|${pin.name}`, node)
+      }
     const pinNodes = sheet.pins.map((pin) => {
       const node = add()
       at(pin.x, pin.y, node)
@@ -83,21 +100,36 @@ export function fillSheetNets(schematic: Schematic) {
     return { shapeNode, pinNodes }
   })
   if (!parent.length) return
-
-  const names = new Map<number, string>()
-  for (const [node, name] of labelNames) {
-    const root = find(node)
-    const current = names.get(root)
-    if (!current || name < current) names.set(root, name)
+  for (const h of hier) {
+    const pin = linkPins.get(`${h.sheet}|${h.name}`)
+    if (pin !== undefined) join(pin, h.node)
   }
+
+  const best = new Map<number, { name: string; rank: number }>()
+  for (const [node, label] of labelNames) {
+    const root = find(node)
+    const current = best.get(root)
+    if (
+      !current ||
+      label.rank > current.rank ||
+      (label.rank === current.rank &&
+        (label.name.split('/').length < current.name.split('/').length ||
+          (label.name.split('/').length === current.name.split('/').length && label.name < current.name)))
+    )
+      best.set(root, label)
+  }
+  const names = new Map<number, string>()
+  for (const [root, label] of best) names.set(root, label.name)
   const pinCount = new Map<number, number>()
   schematic.sheets.forEach((sheet, s) =>
     sheet.pins.forEach((pin, i) => {
       const root = find(sheets[s]!.pinNodes[i]!)
       pinCount.set(root, (pinCount.get(root) ?? 0) + 1)
-      if (names.has(root)) return
       const ref = sheet.symbols[pin.part]?.ref
-      if (ref) names.set(root, `Net-(${ref}-${pin.name || `Pad${pin.number}`})`)
+      if (!ref) return
+      const name = `Net-(${ref}-${!schematic.padNetNames && pin.name ? pin.name : `Pad${pin.number}`})`
+      const current = names.get(root)
+      if (!current || (current.startsWith('Net-(') && name < current)) names.set(root, name)
     }),
   )
   const netOf = new Map<number, number>()
@@ -109,7 +141,7 @@ export function fillSheetNets(schematic: Schematic) {
       const lone = !labelNames.size || ![...labelNames.keys()].some((l) => find(l) === root)
       const name = names.get(root)
       schematic.nets.push(
-        name && lone && pinCount.get(root) === 1 && name.startsWith('Net-')
+        name && lone && !schematic.padNetNames && pinCount.get(root) === 1 && name.startsWith('Net-')
           ? name.replace(/^Net-/, 'unconnected-')
           : (name ?? `Unnamed net ${n + 1}`),
       )

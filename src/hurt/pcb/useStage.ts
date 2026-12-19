@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { fitView, toWorld, type View } from './render'
 import type { Bounds } from './model'
 
@@ -257,5 +257,9 @@ export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, opti
     [canvas, zoomAt],
   )
 
-  return { request, fit, zoomTo, zoomBy, setFlipped, world, view }
+  // One object for as long as its functions last, so effects that use the stage don't run again on every render.
+  return useMemo(
+    () => ({ request, fit, zoomTo, zoomBy, setFlipped, world, view }),
+    [request, fit, zoomTo, zoomBy, setFlipped, world, view],
+  )
 }
