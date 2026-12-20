@@ -831,7 +831,7 @@ function busMembers(name: string) {
   }
 }
 
-const REPEAT_SHEET = /^repeat\(\s*([^,()]+?)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i
+const REPEAT_SHEET = /^repeat\(\s*([^,()]+?)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i
 const REPEAT_ENTRY = /^repeat\(\s*([^,()]+?)\s*\)$/i
 const alpha = (n: number): string =>
   (n > 26 ? alpha(Math.floor((n - 1) / 26)) : '') + String.fromCharCode(65 + ((n - 1) % 26))
@@ -840,12 +840,16 @@ export interface AltiumProject {
   // The net identifier scope, as Altium saves it: 0 automatic, 1 flat, 2 hierarchical, 3 global, 4 strict
   // hierarchical.
   scope?: number
-  // How a part in a repeated sheet is named in each channel, such as $Component_$RoomName.
+  // How a part in a repeated sheet is named in each channel, such as $Component_$RoomName, and what joins the rooms
+  // of channels inside channels.
   channelFormat?: string
+  roomSeparator?: string
+  // The board's names for schematic parts, by sheet path and designator as "path|designator" in lower case.
+  designators?: Map<string, string>
 }
 
 // One sheet per SchDoc in the order given, with sheet symbols linked to the sheets whose files they name, and a copy of
-// a sheet for each channel of a sheet symbol that repeats it.
+// a sheet wherever it is placed again, by another sheet symbol or a channel of one that repeats it.
 export function altiumSchematic(
   documents: { name: string; doc: SchDocument }[],
   title: string,
@@ -859,6 +863,7 @@ export function altiumSchematic(
   const sheets: Sheet[] = documents.map(({ name, doc }) => ({
     ...doc.sheet,
     labels: (doc.sheet.labels ?? []).map((l) => ({ ...l })),
+    ties: doc.sheet.ties?.map((t) => [...t]),
     path: name,
     file: name,
     links: [],
@@ -892,27 +897,108 @@ export function altiumSchematic(
     }
   })
 
-  // A harness's signals are its connectors' entries, or those of its harness type's connectors elsewhere. Each meets
-  // the wire at its entry, and is carried as Port.Entry through the harness's ports and sheet entries.
-  const typeEntries = new Map<string, string[]>()
-  for (const { doc } of documents)
-    for (const h of doc.harnesses)
-      for (const t of h.types) {
-        const list = typeEntries.get(t.toLowerCase()) ?? []
-        for (const e of h.entries) if (!list.includes(e.name)) list.push(e.name)
-        typeEntries.set(t.toLowerCase(), list)
+  // On a bus, the members of its ports, sheet entries and net labels are paired by position, each position meeting at
+  // a point off the sheet; a port's member also meets the net labels of its name.
+  const busPins = documents.map(({ doc }) => doc.links.map(() => new Map<string, { x: number; y: number }[]>()))
+  const harnessBuses = documents.map(() => new Map<string, { x: number; y: number }[]>())
+  documents.forEach(({ doc }, i) =>
+    doc.buses.forEach((bus, g) => {
+      const lists = bus.members.map((m) => (REPEAT_ENTRY.test(m.name) ? null : busMembers(m.name)))
+      const width = Math.max(0, ...lists.map((l) => l?.length ?? 0))
+      const points = Array.from({ length: width }, (_, k) => {
+        const [x, y] = pointFor(i, `bus-line:${g}:${k}`)
+        return { x, y }
+      })
+      bus.members.forEach((m, n) => {
+        if (m.kind === 'entry') {
+          if (m.link !== undefined && points.length) busPins[i][m.link]?.set(m.name.toLowerCase(), points)
+          return
+        }
+        if (m.kind === 'harness') {
+          if (m.at) harnessBuses[i].set(m.at, points)
+          return
+        }
+        lists[n]?.forEach((name, k) => {
+          labelsOf(i).push({ name, ...points[k], scope: m.kind === 'port' ? 'hier' : 'local' })
+          if (m.kind === 'port') labelsOf(i).push({ name, ...points[k], scope: 'local' })
+        })
+      })
+    }),
+  )
+
+  // A harness's signals: its connectors' entries, the signals of the harnesses its connectors' entries carry (as
+  // Entry.Signal), and those of its harness type's connectors elsewhere. Each is found where it meets a wire, or at a
+  // point off the sheet when it meets none here, and is carried as Port.Signal through the harness's ports and sheet
+  // entries.
+  const harness = (i: number, g: number) => documents[i].doc.harnesses[g]
+  const typeMemo = new Map<string, string[]>()
+  const typeNames = (type: string, depth: number): string[] => {
+    const k = type.toLowerCase()
+    const known = typeMemo.get(k)
+    if (known) return known
+    typeMemo.set(k, [])
+    const names = new Set<string>()
+    documents.forEach(({ doc }, i) =>
+      doc.harnesses.forEach((h, g) => {
+        if (h.types.some((t) => t.toLowerCase() === k)) for (const n of ownNames(i, g, depth + 1)) names.add(n)
+      }),
+    )
+    typeMemo.set(k, [...names])
+    return typeMemo.get(k)!
+  }
+  const ownNames = (i: number, g: number, depth: number): string[] => {
+    if (depth > 8) return []
+    const h = harness(i, g)
+    return [
+      ...h.entries.map((e) => e.name),
+      ...h.nested
+        .filter((n) => n.harness !== g)
+        .flatMap((n) => allNames(i, n.harness, depth + 1).map((s) => `${n.name}.${s}`)),
+    ]
+  }
+  const allNames = (i: number, g: number, depth: number): string[] =>
+    depth > 8
+      ? []
+      : [...new Set([...ownNames(i, g, depth), ...harness(i, g).types.flatMap((t) => typeNames(t, depth))])]
+  const anchorMemo = new Map<string, Map<string, [number, number]>>()
+  const anchors = (i: number, g: number, depth = 0) => {
+    const k = `${i}:${g}`
+    const known = anchorMemo.get(k)
+    if (known) return known
+    const out = new Map<string, [number, number]>()
+    anchorMemo.set(k, out)
+    if (depth > 8) return out
+    const h = harness(i, g)
+    // An entry named for a bus carries its members, each meeting the net labels of its name on the sheet.
+    for (const e of h.entries) {
+      const members = busMembers(e.name)
+      if (!members) {
+        if (!out.has(e.name)) out.set(e.name, [e.x, e.y])
+        continue
       }
+      const bus = harnessBuses[i].get(`${e.x},${e.y}`)
+      members.forEach((m, k) => {
+        if (out.has(m)) return
+        const p = bus?.[k] ?? member(i, m.slice(m.lastIndexOf('.') + 1))
+        out.set(m, [p.x, p.y])
+      })
+    }
+    for (const n of h.nested) {
+      if (n.harness === g) continue
+      for (const [s, p] of anchors(i, n.harness, depth + 1))
+        if (!out.has(`${n.name}.${s}`)) out.set(`${n.name}.${s}`, p)
+    }
+    for (const t of h.types)
+      for (const name of typeNames(t, 0))
+        for (const s of busMembers(name) ?? [name]) if (!out.has(s)) out.set(s, pointFor(i, `harness:${g}:${s}`))
+    return out
+  }
   const linkPins = documents.map(({ doc }) => doc.links.map((l) => [...l.pins]))
   documents.forEach(({ doc }, i) =>
     doc.harnesses.forEach((h, g) => {
-      const names = new Set([
-        ...h.entries.map((e) => e.name),
-        ...h.types.flatMap((t) => typeEntries.get(t.toLowerCase()) ?? []),
-      ])
-      for (const name of names) {
-        const own = h.entries.filter((e) => e.name === name)
-        const [x, y] = own[0] ? [own[0].x, own[0].y] : pointFor(i, `harness:${g}:${name}`)
-        for (const e of own.slice(1)) (sheets[i].ties ??= []).push([x, y, e.x, e.y])
+      for (const [name, [x, y]] of anchors(i, g)) {
+        for (const e of h.entries)
+          if (e.name === name && (e.x !== x || e.y !== y)) (sheets[i].ties ??= []).push([x, y, e.x, e.y])
         for (const port of h.ports) labelsOf(i).push({ name: `${port}.${name}`, x, y, scope: 'hier' })
         for (const label of h.labels) labelsOf(i).push({ name: `${label}.${name}`, x, y, scope: 'local' })
         for (const l of h.links) linkPins[i][l.link]?.push({ name: `${l.name}.${name}`, x, y })
@@ -920,8 +1006,8 @@ export function altiumSchematic(
     }),
   )
 
-  // Sheet entries named for a bus carry its members; in a channel of a repeated sheet, Repeat(X) carries the
-  // channel's member of the bus X on the sheet above.
+  // Sheet entries named for a bus carry its members, by position along the bus they're on or else by name; in a
+  // channel of a repeated sheet, Repeat(X) carries the channel's member of the bus it's on, or of the bus X above.
   const busOf = (sheet: number, base: string) => {
     for (const l of sheets[sheet].labels ?? []) {
       const m = /^(.*?)\[/.exec(l.name)
@@ -929,42 +1015,102 @@ export function altiumSchematic(
     }
     return null
   }
-  const expandPins = (sheet: number, pins: { name: string; x: number; y: number }[], channel?: [number, number]) =>
-    pins.flatMap((pin) => {
+  const expandPins = (sheet: number, doc: number, link: number, channel?: [number, number]) =>
+    linkPins[doc][link].flatMap((pin) => {
+      const bus = busPins[doc][link].get(pin.name.toLowerCase())
       const repeat = REPEAT_ENTRY.exec(pin.name)
       if (repeat && channel) {
+        const on = bus?.[channel[1]]
+        if (on) return [{ name: repeat[1], ...on }]
         const name = busOf(sheet, repeat[1])?.[channel[1]] ?? `${repeat[1]}${channel[0]}`
         return [{ name: repeat[1], ...member(sheet, name) }]
       }
       if (repeat) return [{ ...pin, name: repeat[1] }]
       const members = busMembers(pin.name)
-      return members ? members.map((m) => ({ name: m, ...member(sheet, m) })) : [pin]
+      return members ? members.map((m, k) => ({ name: m, ...(bus?.[k] ?? member(sheet, m)) })) : [pin]
     })
 
-  const repeats: { parent: number; link: number; target: number; prefix: string; first: number; last: number }[] = []
-  documents.forEach(({ doc }, i) => {
-    doc.links.forEach((link, j) => {
-      const target = byFile.get(key(link.file))
-      if (target === undefined || target === i) return
+  // Each sheet symbol places its own copy of its sheet and of the sheets below it. A sheet that is repeated, or placed
+  // by more than one sheet symbol, is a channel: its room is named for the channel (CIN3, or the sheet symbol's name)
+  // after the rooms of the channels it sits in, and its parts and local nets by the project's channel designator
+  // format.
+  type Level = { room: string; prefix: string; index: number }
+  const targets = documents.map(({ doc }, i) =>
+    doc.links.map((l) => {
+      const t = byFile.get(key(l.file))
+      return t === undefined || t === i ? -1 : t
+    }),
+  )
+  const placements = new Map<number, [number, number][]>()
+  targets.forEach((list, i) =>
+    list.forEach((t, j) => {
+      if (t >= 0) placements.set(t, [...(placements.get(t) ?? []), [i, j]])
+    }),
+  )
+  const channels =
+    [...placements.values()].some((p) => p.length > 1) ||
+    documents.some(({ doc }) => doc.links.some((l) => REPEAT_SHEET.test(l.name)))
+  const pristine = channels ? sheets.map((s) => structuredClone(s)) : []
+  const separator = project.roomSeparator ?? '_'
+  const claimed = new Set<number>()
+  const levelsOf = new Map<number, Level[]>()
+  const claim = (doc: number, room: string) => {
+    if (!claimed.has(doc) || !channels) {
+      claimed.add(doc)
+      return doc
+    }
+    const copy = structuredClone(pristine[doc])
+    return sheets.push({ ...copy, path: `${copy.path}#${room}` }) - 1
+  }
+  const pathOf = new Map<number, string>()
+  const visit = (doc: number, sheet: number, levels: Level[], above: number[], path: string) => {
+    pathOf.set(sheet, path)
+    if (above.length > 16) return
+    documents[doc].doc.links.forEach((link, j) => {
+      const t = targets[doc][j]
+      if (t < 0 || above.includes(t) || t === doc) return
       const repeat = REPEAT_SHEET.exec(link.name)
+      const places: { name: string; level?: Level; channel?: [number, number] }[] = []
       if (repeat) {
-        repeats.push({
-          parent: i,
-          link: j,
-          target,
-          prefix: repeat[1],
-          first: Number(repeat[2]),
-          last: Number(repeat[3]),
+        const [first, last] = [Number(repeat[2]), Number(repeat[3])]
+        if (Math.abs(last - first) > 256) return
+        for (let index = first, n = 0; ; index += first <= last ? 1 : -1, n++) {
+          const room = `${repeat[1]}${index}`
+          places.push({ name: room, level: { room, prefix: repeat[1], index }, channel: [index, n] })
+          if (index === last) break
+        }
+      } else {
+        const all = placements.get(t)!
+        const index = all.findIndex(([d, l]) => d === doc && l === j) + 1
+        places.push({
+          name: link.name,
+          level: all.length > 1 ? { room: link.name, prefix: link.name, index } : undefined,
         })
-        return
       }
-      sheets[i].links.push({ bbox: link.bbox, sheet: target, name: link.name, pins: expandPins(i, linkPins[i][j]) })
-      if (sheets[target].parent < 0) sheets[target].parent = i
+      for (const place of places) {
+        const path = place.level ? [...levels, place.level] : levels
+        const target = claim(t, path.map((l) => l.room).join(separator) || link.name)
+        sheets[target].parent = sheet
+        if (place.level) sheets[target].name = place.name
+        if (path.length) levelsOf.set(target, path)
+        sheets[sheet].links.push({
+          bbox: link.bbox,
+          sheet: target,
+          name: place.name,
+          pins: expandPins(sheet, doc, j, place.channel),
+        })
+        visit(t, target, path, [...above, doc], `${pathOf.get(sheet)}\\${place.name}`)
+      }
     })
+  }
+  documents.forEach((_, i) => {
+    if (placements.has(i)) return
+    claimed.add(i)
+    visit(i, i, [], [], key(documents[i].name).replace(/\.schdoc$/i, ''))
   })
 
   const format = project.channelFormat || '$Component_$RoomName'
-  const channelName = (name: string, prefix: string, index: number) =>
+  const channelName = (name: string, level: Level, room: string) =>
     format.replace(/\$([A-Za-z]+)/g, (token, t: string) => {
       switch (t.toLowerCase()) {
         case 'component':
@@ -974,48 +1120,62 @@ export function altiumSchematic(
         case 'componentindex':
           return name.replace(/^\D*/, '')
         case 'channelindex':
-          return String(index)
+          return String(level.index)
         case 'channelalpha':
-          return alpha(index)
+          return alpha(level.index)
         case 'channelprefix':
-          return prefix
+          return level.prefix
         case 'roomname':
-          return `${prefix}${index}`
+          return room
         default:
           return token
       }
     })
-  for (const r of repeats) {
-    if (Math.abs(r.last - r.first) > 256) continue
-    const base = structuredClone(sheets[r.target])
-    const link = documents[r.parent].doc.links[r.link]
-    for (let index = r.first, n = 0; ; index += r.first <= r.last ? 1 : -1, n++) {
-      const room = `${r.prefix}${index}`
-      let target = r.target
-      if (n > 0) {
-        target = sheets.push({ ...structuredClone(base), path: `${base.path}#${room}` }) - 1
-        sheets[target].parent = r.parent
-      } else if (sheets[target].parent < 0) sheets[target].parent = r.parent
-      const sheet = sheets[target]
-      sheet.name = room
-      for (const symbol of sheet.symbols) {
-        if (!symbol.ref) continue
-        const ref = channelName(symbol.ref, r.prefix, index)
-        symbol.ref = ref
-        symbol.props = symbol.props?.map(([k, v]) =>
-          k === 'Reference' ? [k, channelName(v, r.prefix, index)] : [k, v],
-        )
-      }
-      for (const l of sheet.labels ?? []) if (l.scope === 'local') l.name = channelName(l.name, r.prefix, index)
-      sheets[r.parent].links.push({
-        bbox: link.bbox,
-        sheet: target,
-        name: room,
-        pins: expandPins(r.parent, linkPins[r.parent][r.link], [index, n]),
-      })
-      if (index === r.last) break
-    }
+  // A part takes the board's name for it where there is one, and its channel's name otherwise; a part the board doesn't
+  // have, named like one it does, is marked unannotated (R31?) rather than taken for it.
+  // The board's names are used only when they describe this schematic: when its sheet paths (or, in a flat design,
+  // its sheets' own names) and designators find at least half its parts.
+  // A multi-part symbol's units on other sheets than the one the board records take the name it gives the designator.
+  const byDesignator = new Map<string, Set<string>>()
+  for (const [k, name] of project.designators ?? []) {
+    const d = k.slice(k.lastIndexOf('|') + 1)
+    byDesignator.set(d, (byDesignator.get(d) ?? new Set()).add(name))
   }
+  const byPath = (s: number, ref: string) => {
+    const r = ref.toLowerCase()
+    const flat = key(sheets[s].file ?? '').replace(/\.schdoc$/i, '')
+    return project.designators?.get(`${pathOf.get(s)?.toLowerCase()}|${r}`) ?? project.designators?.get(`${flat}|${r}`)
+  }
+  const unitsFound = new Set(
+    sheets.flatMap((sheet, s) =>
+      sheet.symbols.filter((y) => y.ref && byPath(s, y.ref)).map((y) => y.ref.toLowerCase()),
+    ),
+  )
+  const boardName = (s: number, ref: string) => {
+    const only = unitsFound.has(ref.toLowerCase()) ? byDesignator.get(ref.toLowerCase()) : undefined
+    return byPath(s, ref) ?? (only?.size === 1 ? [...only][0] : undefined)
+  }
+  const refs = sheets.flatMap((sheet, s) => sheet.symbols.filter((y) => y.ref).map((y) => byPath(s, y.ref)))
+  const useBoard = refs.length > 0 && refs.filter((n) => n !== undefined).length * 2 >= refs.length
+  const boardTaken = new Set(useBoard ? [...(project.designators?.values() ?? [])].map((n) => n.toLowerCase()) : [])
+  sheets.forEach((sheet, s) => {
+    const levels = levelsOf.get(s)
+    const level = levels?.[levels.length - 1]
+    const room = levels?.map((l) => l.room).join(separator) ?? ''
+    for (const symbol of sheet.symbols) {
+      if (!symbol.ref) continue
+      const board = useBoard ? boardName(s, symbol.ref) : undefined
+      let name = board ?? (level ? channelName(symbol.ref, level, room) : symbol.ref)
+      if (!board && boardTaken.has(name.toLowerCase())) name += '?'
+      if (name === symbol.ref) continue
+      const ref = symbol.ref
+      symbol.ref = name
+      symbol.props = symbol.props?.map(([k, v]) =>
+        k === 'Reference' && v.startsWith(ref) ? [k, name + v.slice(ref.length)] : [k, v],
+      )
+    }
+    if (level) for (const l of sheet.labels ?? []) if (l.scope === 'local') l.name = channelName(l.name, level, room)
+  })
 
   // A sheet can't be its own ancestor.
   sheets.forEach((sheet, i) => {
@@ -1040,7 +1200,24 @@ export function altiumSchematic(
       else if (l.scope === 'local' && mode === 3) l.scope = 'global'
     }
   const notes = documents.flatMap(({ doc }) => doc.notes)
-  return { title, sheets, nets: [], notes: [...new Set(notes)], netNamesIgnoreCase: true }
+  return {
+    title,
+    sheets,
+    nets: [],
+    notes: [...new Set(notes)],
+    netNamesIgnoreCase: true,
+  }
+}
+
+// The board's names for schematic parts, leaving out any that two board parts claim.
+function boardNames(model: PcbModel | null) {
+  const names = new Map<string, string | null>()
+  for (const c of model?.components ?? []) {
+    if (!c.path || !c.designator) continue
+    const k = `${c.path.toLowerCase()}|${c.designator.toLowerCase()}`
+    names.set(k, names.has(k) ? null : (c.physical ?? c.designator))
+  }
+  return new Map([...names].filter((e): e is [string, string] => e[1] !== null))
 }
 
 // A project's parameters, which special strings such as .Project or =Title show.
@@ -1062,11 +1239,14 @@ export function readAltium(files: { name: string; bytes: ArrayBuffer }[], title:
   const project = files.find((f) => /\.prjpcb$/i.test(f.name))
   const projectText = project ? new TextDecoder().decode(project.bytes) : ''
   const parameters = project ? projectParameters(projectText) : {}
+  const model = pcb ? readPcbDoc(new Uint8Array(pcb.bytes)) : null
   const settings: AltiumProject = {
     scope: Number(/^HierarchyMode=(\d+)/m.exec(projectText)?.[1] ?? 0),
     channelFormat: /^ChannelDesignatorFormatString=(.*)$/m.exec(projectText)?.[1]?.trim(),
+    roomSeparator: /^ChannelRoomLevelSeperator=(.*)$/m.exec(projectText)?.[1]?.trim(),
+    designators: boardNames(model),
   }
-  const board = pcb ? altiumBoard(readPcbDoc(new Uint8Array(pcb.bytes)), title || pcb.name, parameters) : null
+  const board = model && pcb ? altiumBoard(model, title || pcb.name, parameters) : null
   let documents = sch.map((f) => ({ name: f.name, doc: readSchDoc(new Uint8Array(f.bytes), f.name, parameters) }))
   if (!project && documents.length > 1) {
     const all = altiumSchematic(documents, title)

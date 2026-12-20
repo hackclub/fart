@@ -110,10 +110,10 @@ export interface PcbText {
 }
 export interface PcbComponent {
   index: number
-  // The schematic's designator, and the board's own when they differ, as for a part in a repeated sheet's channel.
+  // The schematic's designator, and the board's own when they differ (a part in a channel, or annotated on the board).
   designator: string
   physical?: string
-  // The sheet path of the schematic part, which names a repeated sheet's channel.
+  // The schematic part's sheet: the top sheet's name, then the sheet symbols' names down to it.
   path: string
   footprint: string
   libReference: string
@@ -1037,18 +1037,6 @@ export function readPcbDoc(bytes: Uint8Array): PcbModel {
     if (comp && t.isComment && !comp.comment) comp.comment = t.text
     if (comp && t.isDesignator && t.text && !t.text.startsWith('.') && t.text !== comp.designator)
       comp.physical = t.text
-  }
-  // Designator text that doesn't hold the designator is a label (GND, 3C): the part is named like the others in its
-  // channel, or by its schematic designator.
-  const affixes = new Map<string, [string, string]>()
-  for (const c of model.components) {
-    const at = c.physical && c.designator ? c.physical.indexOf(c.designator) : -1
-    if (at >= 0 && c.path) affixes.set(c.path, [c.physical!.slice(0, at), c.physical!.slice(at + c.designator.length)])
-  }
-  for (const c of model.components) {
-    if (!c.physical || (c.designator && c.physical.includes(c.designator))) continue
-    const affix = affixes.get(c.path)
-    c.physical = affix && c.designator ? affix[0] + c.designator + affix[1] : undefined
   }
   // Poured copper takes its polygon's net when it doesn't carry one itself.
   for (const r of model.regions) if (r.net < 0 && r.polygon >= 0) r.net = model.polygons[r.polygon]?.net ?? -1
