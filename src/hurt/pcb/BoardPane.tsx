@@ -3,7 +3,7 @@ import { compileBoard, compileHoles, compileItems, type CompiledBoard } from './
 import type { Connectivity } from './connect'
 import { connectivity } from './load'
 import { emptyBounds, hasArea, shapeBounds, type Board, type Bounds, type Marker } from './model'
-import { BOARD_BACKGROUND, layerColor, listOrder } from './palette'
+import { BOARD_BACKGROUND, layerColor, layerTitle, listOrder } from './palette'
 import { BoardPicker, snapPoint, type Picked } from './pick'
 import { MeasureReadout, addMeasurePoint, type MeasurePoint } from '../ui/Measure'
 import { BoardCanvas } from './render'
@@ -62,7 +62,7 @@ function describe(board: Board, picked: NonNullable<Selected>) {
   }
   const item = board.items[picked.item]
   const layer = board.layers[item.layer]
-  const where = layer.label && layer.label !== layer.name ? `${layer.name} (${layer.label})` : layer.name
+  const where = layer.label && layer.label !== layer.name ? `${layerTitle(layer)} (${layer.label})` : layerTitle(layer)
   const part = partLabel(board, item.part)
   switch (item.kind) {
     case 'pad':
@@ -433,7 +433,10 @@ export default function BoardPane({
               return (
                 <label
                   key={index}
-                  className={count ? 'hurt-pcb__layer' : 'hurt-pcb__layer is-empty'}
+                  className={['hurt-pcb__layer', count ? '' : 'is-empty', visible[index] ? '' : 'is-off']
+                    .filter(Boolean)
+                    .join(' ')}
+                  title={[layer.name, layer.label !== layer.name && layer.label].filter(Boolean).join(' · ')}
                   onDoubleClick={(e) => {
                     e.preventDefault()
                     only((i) => i === index)
@@ -441,10 +444,7 @@ export default function BoardPane({
                 >
                   <input type="checkbox" checked={visible[index]} onChange={() => toggle(index)} />
                   <span className="hurt-pcb__swatch" style={{ background: color }} />
-                  <span className="hurt-pcb__layer-text">
-                    <span>{layer.name}</span>
-                    {layer.label && layer.label !== layer.name && <span className="hurt-pcb__file">{layer.label}</span>}
-                  </span>
+                  <span className="hurt-pcb__layer-text">{layerTitle(layer)}</span>
                 </label>
               )
             })}

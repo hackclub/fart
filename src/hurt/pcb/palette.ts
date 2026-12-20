@@ -102,19 +102,74 @@ export function drawOrder(layers: BoardLayer[], fromBelow: boolean): number[] {
 
 const UI_KIND_ORDER = ['copper', 'mask', 'paste', 'silk', 'adhesive', 'fab', 'courtyard', 'edge', 'margin', 'user']
 
-// The layer list's order: copper front to back, then technical layers front before back, like KiCad's Appearance panel.
+const STACK = [
+  'F.SilkS',
+  'F.Paste',
+  'F.Mask',
+  'F.Cu',
+  'B.Cu',
+  'B.Mask',
+  'B.Paste',
+  'B.SilkS',
+  'Edge.Cuts',
+  'F.Fab',
+  'B.Fab',
+  'F.CrtYd',
+  'B.CrtYd',
+  'F.Adhes',
+  'B.Adhes',
+  'Margin',
+  'Dwgs.User',
+  'Cmts.User',
+  'Eco1.User',
+  'Eco2.User',
+]
+
+// The layer list's order: the board's stack from the top silkscreen down to the bottom one, then the outline and the
+// drawing-only layers.
 export function listOrder(layers: BoardLayer[]): number[] {
   const sideRank = { top: 0, inner: 1, bottom: 2, none: 3 }
+  const rank = (layer: BoardLayer) => {
+    if (layer.kind === 'copper' && layer.side === 'inner') return STACK.indexOf('F.Cu') + innerNumber(layer.name) / 1000
+    const i = STACK.indexOf(layer.name)
+    if (i >= 0) return i
+    const user = /^User\.(\d+)$/.exec(layer.name)
+    if (user) return 100 + Number(user[1])
+    return 1000 + UI_KIND_ORDER.indexOf(layer.kind) * 10 + sideRank[layer.side]
+  }
   return layers
-    .map((layer, index) => ({ layer, index }))
-    .sort(
-      (a, b) =>
-        UI_KIND_ORDER.indexOf(a.layer.kind) - UI_KIND_ORDER.indexOf(b.layer.kind) ||
-        sideRank[a.layer.side] - sideRank[b.layer.side] ||
-        innerNumber(a.layer.name) - innerNumber(b.layer.name) ||
-        a.index - b.index,
-    )
+    .map((layer, index) => ({ index, rank: rank(layer) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map(({ index }) => index)
+}
+
+const TITLES: Record<string, string> = {
+  'F.Cu': 'Top Copper',
+  'B.Cu': 'Bottom Copper',
+  'F.Mask': 'Top Solder Mask',
+  'B.Mask': 'Bottom Solder Mask',
+  'F.Paste': 'Top Paste',
+  'B.Paste': 'Bottom Paste',
+  'F.SilkS': 'Top Silkscreen',
+  'B.SilkS': 'Bottom Silkscreen',
+  'F.Adhes': 'Top Adhesive',
+  'B.Adhes': 'Bottom Adhesive',
+  'F.Fab': 'Top Fabrication',
+  'B.Fab': 'Bottom Fabrication',
+  'F.CrtYd': 'Top Courtyard',
+  'B.CrtYd': 'Bottom Courtyard',
+  'Edge.Cuts': 'Board Outline',
+  'Dwgs.User': 'User Drawings',
+  'Cmts.User': 'User Comments',
+  'Eco1.User': 'User Eco 1',
+  'Eco2.User': 'User Eco 2',
+}
+
+// A layer's name in plain words, such as Top Copper for F.Cu or Inner 2 for In2.Cu.
+export function layerTitle(layer: BoardLayer): string {
+  const inner = /^In(\d+)\.Cu$/.exec(layer.name)
+  if (inner) return `Inner ${inner[1]}`
+  return TITLES[layer.name] ?? layer.name
 }
 
 // Matches KiCad's schematic editor colours, for formats that don't come through KiCanvas.
