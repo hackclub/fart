@@ -46,6 +46,8 @@ class Surface {
   height = 0
   #kept = document.createElement('canvas')
   #keptView: View | null = null
+  #overview = document.createElement('canvas')
+  #overviewView: View | null = null
   painted: View | null = null
 
   constructor(readonly canvas: HTMLCanvasElement) {
@@ -143,20 +145,47 @@ class Surface {
     this.#keptView = { ...this.painted }
   }
 
+  // The whole design drawn once, for what a kept frame doesn't cover when zooming out or panning past its edge. Drawn
+  // in one go so the canvas is back to its own frame before the browser shows it.
+  keepOverview(view: View, draw: (view: View) => void) {
+    if (!this.painted) return
+    this.keepFrame()
+    draw(view)
+    const o = this.#overview
+    if (o.width !== this.canvas.width || o.height !== this.canvas.height) {
+      o.width = this.canvas.width
+      o.height = this.canvas.height
+    }
+    o.getContext('2d')!.drawImage(this.canvas, 0, 0)
+    this.#overviewView = { ...view }
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0)
+    this.ctx.globalAlpha = 1
+    this.ctx.globalCompositeOperation = 'copy'
+    this.ctx.drawImage(this.#kept, 0, 0)
+    this.ctx.globalCompositeOperation = 'source-over'
+    this.painted = this.#keptView && { ...this.#keptView }
+  }
+
+  #blit(image: HTMLCanvasElement, from: View, view: View) {
+    const s = view.zoom / from.zoom
+    const d = this.dpr
+    const tx = view.flipped ? this.width - view.panX - (this.width - from.panX) * s : view.panX - from.panX * s
+    this.ctx.setTransform(s, 0, 0, s, tx * d, (view.panY - from.panY * s) * d)
+    this.ctx.drawImage(image, 0, 0)
+  }
+
   drawKept(view: View, background: string) {
     const kept = this.#keptView
     if (!kept || kept.flipped !== view.flipped) return false
-    const s = view.zoom / kept.zoom
     const ctx = this.ctx
-    const d = this.dpr
-    const tx = view.flipped ? this.width - view.panX - (this.width - kept.panX) * s : view.panX - kept.panX * s
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.globalAlpha = 1
     ctx.globalCompositeOperation = 'source-over'
     ctx.fillStyle = background
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height)
-    ctx.setTransform(s, 0, 0, s, tx * d, (view.panY - kept.panY * s) * d)
-    ctx.drawImage(this.#kept, 0, 0)
+    const overview = this.#overviewView
+    if (overview && overview.flipped === view.flipped) this.#blit(this.#overview, overview, view)
+    this.#blit(this.#kept, kept, view)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     this.painted = null
     return true

@@ -5,8 +5,10 @@ import type { Bounds } from './model'
 export interface StageSurface {
   resize(width: number, height: number): void
   keepFrame(): void
+  keepOverview(view: View, draw: (view: View) => void): void
   drawKept(view: View, background: string): boolean
   width: number
+  height: number
 }
 
 interface StageOptions {
@@ -21,10 +23,12 @@ interface StageOptions {
 
 const SLOW_FRAME_MS = 24
 const SETTLE_MS = 140
+const OVERVIEW_MS = 400
 const CLICK_SLOP = 4
 
 // Pan, zoom and pinch for a canvas. A frame that took too long is not redrawn during the gesture: the last full frame
-// is scaled into place instead, and the design is drawn again once the pointer rests.
+// is scaled into place instead, over a picture of the whole design for the edges, and the design is drawn again once
+// the pointer rests.
 export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, options: StageOptions) {
   const opts = useRef(options)
   opts.current = options
@@ -32,6 +36,7 @@ export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, opti
   const frame = useRef(0)
   const settle = useRef(0)
   const slow = useRef(false)
+  const overview = useRef({ stale: true, timer: 0 })
   const moving = useRef(false)
   // Still showing the whole design as fitted, so a resize fits it again rather than keeping the old pan.
   const fitted = useRef(false)
@@ -44,10 +49,22 @@ export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, opti
     const start = performance.now()
     draw(view.current)
     slow.current = performance.now() - start > SLOW_FRAME_MS
+    if (!slow.current) return
+    if (moving.current) surface.keepFrame()
+    else if (overview.current.stale) {
+      window.clearTimeout(overview.current.timer)
+      overview.current.timer = window.setTimeout(() => {
+        const { surface, bounds, draw } = opts.current
+        if (moving.current || !surface || !bounds || !view.current) return
+        surface.keepOverview(fitView(bounds, surface.width, surface.height, view.current.flipped), draw)
+        overview.current.stale = false
+      }, OVERVIEW_MS)
+    }
   }, [])
 
   const request = useCallback(
     (quick = false) => {
+      if (!quick) overview.current.stale = true
       cancelAnimationFrame(frame.current)
       frame.current = requestAnimationFrame(() => paint(quick))
       if (quick) {
@@ -212,6 +229,7 @@ export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, opti
     () => () => {
       cancelAnimationFrame(frame.current)
       window.clearTimeout(settle.current)
+      window.clearTimeout(overview.current.timer)
     },
     [],
   )
