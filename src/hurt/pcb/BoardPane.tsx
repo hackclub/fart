@@ -30,14 +30,8 @@ function partBounds(board: Board, part: number): Bounds | null {
 }
 
 export interface BoardControls {
-  flipped: boolean
-  fills: boolean
   measuring: boolean
-  silkscreen: boolean
 }
-
-const SILK_LAYERS = new Set(['silk', 'fab'])
-const isSilk = (layer: Board['layers'][number]) => SILK_LAYERS.has(layer.kind) || layer.name === 'Dwgs.User'
 
 interface Highlight {
   items: number[]
@@ -115,11 +109,12 @@ export default function BoardPane({
   const canvas = useRef<HTMLCanvasElement>(null)
   const [surface, setSurface] = useState<BoardCanvas | null>(null)
   const [visible, setVisible] = useState<boolean[]>(() =>
-    board.layers.map(
-      (l) =>
-        l.kind !== 'courtyard' && l.kind !== 'margin' && l.kind !== 'adhesive' && (controls.silkscreen || !isSilk(l)),
-    ),
+    board.layers.map((l) => l.kind !== 'courtyard' && l.kind !== 'margin' && l.kind !== 'adhesive'),
   )
+  // Seen from below, mirrored; and copper pours shown or left out.
+  const [flipped, setFlipped] = useState(false)
+  const [fills, setFills] = useState(true)
+  const hasZones = useMemo(() => board.items.some((i) => i.kind === 'zone'), [board])
   const [picked, setPicked] = useState<Selected>(null)
   useEscape(picked !== null, () => setPicked(null))
   const [side, setSide] = useState<Side>('layers')
@@ -129,11 +124,11 @@ export default function BoardPane({
   const [links, setLinks] = useState<Connectivity | null>(null)
   const compiled = useMemo<CompiledBoard>(() => compileBoard(board), [board])
   const noZones = useMemo<CompiledBoard | null>(() => {
-    if (controls.fills) return null
+    if (fills) return null
     const perLayer: number[][] = board.layers.map(() => [])
     board.items.forEach((item, i) => item.kind !== 'zone' && perLayer[item.layer]?.push(i))
     return { layers: perLayer.map((ix) => compileItems(board.items, ix)), holes: compiled.holes }
-  }, [board, compiled, controls.fills])
+  }, [board, compiled, fills])
   const picker = useMemo(() => new BoardPicker(board), [board])
 
   useEffect(() => {
@@ -211,13 +206,13 @@ export default function BoardPane({
     if (!highlight) return null
     const perLayer: number[][] = board.layers.map(() => [])
     for (const i of highlight.items)
-      if (controls.fills || board.items[i].kind !== 'zone') perLayer[board.items[i].layer]?.push(i)
+      if (fills || board.items[i].kind !== 'zone') perLayer[board.items[i].layer]?.push(i)
     return {
       layers: perLayer.map((ix) => (ix.length ? compileItems(board.items, ix) : null)),
       holes: highlight.holes.length ? compileHoles(highlight.holes.map((h) => board.holes[h])) : null,
       outline: null,
     }
-  }, [highlight, board, controls.fills])
+  }, [highlight, board, fills])
 
   useEffect(() => {
     if (!canvas.current) return
@@ -234,7 +229,7 @@ export default function BoardPane({
   const stage = useStage(canvas, {
     surface,
     bounds,
-    flipped: controls.flipped,
+    flipped: flipped,
     background: BOARD_BACKGROUND,
     draw: (view) => {
       if (!surface) return
@@ -249,7 +244,7 @@ export default function BoardPane({
         return
       }
       const hit = picker.pick(p.x, p.y, 4 / view.zoom, visible, view.flipped, showHoles)
-      const shown = hit && 'item' in hit && !controls.fills && board.items[hit.item].kind === 'zone' ? null : hit
+      const shown = hit && 'item' in hit && !fills && board.items[hit.item].kind === 'zone' ? null : hit
       setPicked(shown)
       onPickPart?.(
         shown ? (('item' in shown ? board.items[shown.item].part : board.holes[shown.hole].part) ?? null) : null,
@@ -261,18 +256,10 @@ export default function BoardPane({
   useEffect(() => {
     if (!controls.measuring) setPoints([])
   }, [controls.measuring])
-  const silkFirst = useRef(true)
-  useEffect(() => {
-    if (silkFirst.current) {
-      silkFirst.current = false
-      return
-    }
-    setVisible((v) => v.map((on, i) => (isSilk(board.layers[i]) ? controls.silkscreen : on)))
-  }, [controls.silkscreen, board])
   useEffect(() => {
     if (focus && surface) stage.zoomTo({ minX: focus.x - 2, minY: focus.y - 2, maxX: focus.x + 2, maxY: focus.y + 2 })
   }, [stage, focus, surface])
-  useEffect(() => stage.setFlipped(controls.flipped), [stage, controls.flipped])
+  useEffect(() => stage.setFlipped(flipped), [stage, flipped])
   useEffect(() => setPicked(null), [board])
 
   const order = useMemo(() => listOrder(board.layers), [board])
@@ -386,6 +373,21 @@ export default function BoardPane({
         </div>
         {side === 'layers' ? (
           <>
+            <div className="hurt-pcb__view" role="group" aria-label="View from">
+              <span>View from</span>
+              <button type="button" aria-pressed={!flipped} onClick={() => setFlipped(false)}>
+                Top
+              </button>
+              <button type="button" aria-pressed={flipped} onClick={() => setFlipped(true)}>
+                Bottom
+              </button>
+            </div>
+            {hasZones && (
+              <label className="hurt-pcb__option">
+                <input type="checkbox" checked={fills} onChange={() => setFills(!fills)} />
+                Copper pours
+              </label>
+            )}
             <div className="hurt-pcb__presets">
               <button type="button" onClick={() => only(() => true)}>
                 All

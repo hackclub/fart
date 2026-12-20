@@ -75,14 +75,10 @@ export default function PcbViewer({
   const [tab, setTab] = useState<'board' | 'schematic' | '3d'>(
     initial === 'schematic' && hasSchematic ? 'schematic' : hasBoard ? 'board' : 'schematic',
   )
-  const [flipped, setFlipped] = useState(false)
-  const [fills, setFills] = useState(true)
   const [sheet, setSheet] = useState(initialSheet ?? 0)
   const [point, setPoint] = useState<FocusPoint | null>(null)
   const [measuring, setMeasuring] = useState(false)
   useEscape(measuring, () => setMeasuring(false))
-  const [silkscreen, setSilkscreen] = useState(true)
-  const hasSilk = Boolean(design.board?.layers.some((l) => l.kind === 'silk'))
 
   useEffect(() => {
     if (!focus) return
@@ -105,7 +101,6 @@ export default function PcbViewer({
           ? 'board'
           : 'schematic'
   const notes = [...(design.board?.notes ?? []), ...(design.schematic?.notes ?? [])]
-  const hasZones = Boolean(design.board?.items.some((i) => i.kind === 'zone'))
 
   return (
     <div className="hurt-pcb">
@@ -129,26 +124,6 @@ export default function PcbViewer({
             <ToolDivider />
           </>
         )}
-        {showing === 'board' && (
-          <>
-            <TextToggle active={!flipped} onClick={() => setFlipped(false)}>
-              Top
-            </TextToggle>
-            <TextToggle active={flipped} onClick={() => setFlipped(true)}>
-              Bottom
-            </TextToggle>
-            {hasSilk && (
-              <TextToggle active={silkscreen} onClick={() => setSilkscreen(!silkscreen)}>
-                Silkscreen
-              </TextToggle>
-            )}
-            {hasZones && (
-              <TextToggle active={fills} onClick={() => setFills(!fills)}>
-                Fills
-              </TextToggle>
-            )}
-          </>
-        )}
         {showing !== '3d' && (
           <ToolButton icon="ruler" label="Measure" active={measuring} onClick={() => setMeasuring(!measuring)} />
         )}
@@ -169,7 +144,7 @@ export default function PcbViewer({
         ) : showing === 'board' && design.board ? (
           <BoardPane
             board={design.board}
-            controls={{ flipped, fills, measuring, silkscreen }}
+            controls={{ measuring }}
             markers={markers?.board}
             focus={focus?.page === 'board' ? point : null}
             selectedParts={selectedParts}
