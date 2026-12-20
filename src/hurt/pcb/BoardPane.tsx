@@ -8,6 +8,7 @@ import { BoardPicker, snapPoint, type Picked } from './pick'
 import { MeasureReadout, addMeasurePoint, type MeasurePoint } from '../ui/Measure'
 import { BoardCanvas } from './render'
 import { useStage } from './useStage'
+import { useEscape } from '../ui/useEscape'
 
 type Scope = 'layer' | 'all'
 type Side = 'layers' | 'parts' | 'nets'
@@ -120,6 +121,7 @@ export default function BoardPane({
     ),
   )
   const [picked, setPicked] = useState<Selected>(null)
+  useEscape(picked !== null, () => setPicked(null))
   const [side, setSide] = useState<Side>('layers')
   const [filter, setFilter] = useState('')
   const [points, setPoints] = useState<MeasurePoint[]>([])

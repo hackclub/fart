@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import ThemeButton from './theme/ThemePanel'
 import { repoFrom, repoFromLocation, repoPath } from './repo'
+import { useEscape } from './hurt/ui/useEscape'
 
 const Hurt = lazy(() => import('./hurt'))
 
@@ -30,6 +31,7 @@ function RepoPicker({ initial, collapsible }: { initial: string; collapsible: bo
   const [open, setOpen] = useState(!collapsible)
   const [value, setValue] = useState(initial)
   const [error, setError] = useState<string | null>(null)
+  useEscape(open && collapsible, () => setOpen(false))
 
   if (!open)
     return (
@@ -47,9 +49,6 @@ function RepoPicker({ initial, collapsible }: { initial: string; collapsible: bo
         setError(null)
         if (collapsible) setOpen(false)
         navigate(repo)
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && collapsible) setOpen(false)
       }}
     >
       <input

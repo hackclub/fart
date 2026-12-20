@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { compileBoard } from './compile'
 import type { Board } from './model'
 import { buildBoard, FINISHES, MASKS, type BoardScene } from './board3d'
+import { useEscape } from '../ui/useEscape'
 
 type Preset = 'angle' | 'top' | 'bottom'
 
@@ -16,6 +17,7 @@ export default function Board3D({ board }: { board: Board }) {
   const [finish, setFinish] = useState(0)
   const [showParts, setShowParts] = useState(true)
   const [picked, setPicked] = useState<number | null>(null)
+  useEscape(picked !== null, () => setPicked(null))
   const [failed, setFailed] = useState<string | null>(null)
   const compiled = useMemo(() => compileBoard(board), [board])
   const api = useRef<{

@@ -7,6 +7,7 @@ import PcbViewer from '../../pcb/PcbViewer'
 import type { Design } from '../../pcb/model'
 import TextViewer from '../TextViewer'
 import { prepareIbom, type IbomView } from './load'
+import { useEscape } from '../../ui/useEscape'
 
 const SIDE_NAME = { F: 'Front', B: 'Back' }
 const REF_LIMIT = 12
@@ -50,6 +51,7 @@ interface Chosen {
 function Bom({ view, file, tools }: { view: IbomView; file: HurtFile; tools: ReactNode }) {
   const [filter, setFilter] = useState('')
   const [chosen, setChosen] = useState<Chosen | null>(null)
+  useEscape(chosen !== null, () => setChosen(null))
   const [list, setList] = useState(true)
   const [copied, setCopied] = useState(false)
   const table = useRef<HTMLDivElement>(null)
@@ -123,8 +125,7 @@ function Bom({ view, file, tools }: { view: IbomView; file: HurtFile; tools: Rea
       className="hurt-ibom"
       tabIndex={-1}
       onKeyDown={(event) => {
-        if ((event.target as HTMLElement).tagName === 'INPUT' && event.key !== 'Escape') return
-        if (event.key === 'Escape') return setChosen(null)
+        if ((event.target as HTMLElement).tagName === 'INPUT') return
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
         event.preventDefault()
         const at = visible.findIndex((r) => r.index === selected)

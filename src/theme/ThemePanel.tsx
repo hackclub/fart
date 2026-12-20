@@ -1,21 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import { COLOR_TOKENS, CUSTOM_ID, PRESETS, type Scheme, type Theme } from './themes'
 import { contrast, customFrom, parseThemeCode, setTheme, themeCode, useTheme } from './store'
+import { useEscape } from '../hurt/ui/useEscape'
 
 export default function ThemeButton() {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLDivElement>(null)
 
+  useEscape(open, () => setOpen(false))
   useEffect(() => {
     if (!open) return
     const outside = (e: PointerEvent) => !root.current?.contains(e.target as Node) && setOpen(false)
-    const escape = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
     document.addEventListener('pointerdown', outside)
-    document.addEventListener('keydown', escape)
-    return () => {
-      document.removeEventListener('pointerdown', outside)
-      document.removeEventListener('keydown', escape)
-    }
+    return () => document.removeEventListener('pointerdown', outside)
   }, [open])
 
   return (

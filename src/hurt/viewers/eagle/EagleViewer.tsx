@@ -7,6 +7,7 @@ import { Gate, TextToggle, Toolbar } from '../../ui/parts'
 import PcbViewer from '../../pcb/PcbViewer'
 import LegacyEdaViewer from '../LegacyEdaViewer'
 import { loadEagle, type EagleInfo } from './load'
+import { useEscape } from '../../ui/useEscape'
 
 export { Drawing } from './Drawing'
 
@@ -15,6 +16,7 @@ const KIND_LABEL = { board: 'Eagle board', schematic: 'Eagle schematic', library
 export default function EagleViewer(props: ViewerProps) {
   const { file, source } = props
   const [panel, setPanel] = useState(false)
+  useEscape(panel, () => setPanel(false))
   const state = useLoad(
     async ({ signal, progress }) => {
       const head = source.head

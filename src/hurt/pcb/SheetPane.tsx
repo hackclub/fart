@@ -7,6 +7,7 @@ import { pickSheet, pickSheetNet } from './pick'
 import { SheetCanvas } from './render'
 import { useStage } from './useStage'
 import { MeasureReadout, addMeasurePoint, type MeasurePoint } from '../ui/Measure'
+import { useEscape } from '../ui/useEscape'
 
 const NO_MARKERS: Marker[] = []
 
@@ -56,6 +57,10 @@ export default function SheetPane({
   const [surface, setSurface] = useState<SheetCanvas | null>(null)
   const [symbol, setSymbol] = useState<number | null>(null)
   const [net, setNet] = useState<number | null>(null)
+  useEscape(symbol !== null || net !== null, () => {
+    setSymbol(null)
+    setNet(null)
+  })
   const [side, setSide] = useState<'sheets' | 'symbols' | 'nets'>(schematic.sheets.length > 1 ? 'sheets' : 'symbols')
   const [filter, setFilter] = useState('')
   const [points, setPoints] = useState<MeasurePoint[]>([])

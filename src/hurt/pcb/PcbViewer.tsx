@@ -4,6 +4,7 @@ import type { Design, Marker } from './model'
 import BoardPane, { type FocusPoint } from './BoardPane'
 import SheetPane from './SheetPane'
 import { Loading } from '../ui/parts'
+import { useEscape } from '../ui/useEscape'
 
 const Board3D = lazy(() => import('./Board3D'))
 
@@ -79,6 +80,7 @@ export default function PcbViewer({
   const [sheet, setSheet] = useState(initialSheet ?? 0)
   const [point, setPoint] = useState<FocusPoint | null>(null)
   const [measuring, setMeasuring] = useState(false)
+  useEscape(measuring, () => setMeasuring(false))
   const [silkscreen, setSilkscreen] = useState(true)
   const hasSilk = Boolean(design.board?.layers.some((l) => l.kind === 'silk'))
 

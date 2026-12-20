@@ -9,6 +9,7 @@ import TextViewer from './TextViewer'
 import KiCadChecks from './KiCadChecks'
 import PcbViewer, { type DesignFocus, type DesignMarkers } from '../pcb/PcbViewer'
 import { readDesign } from '../pcb/load'
+import { useEscape } from '../ui/useEscape'
 
 const SHEET_FILE = /\(property\s+"Sheet\s?file"\s+"([^"]+)"/g
 const LEGACY_SHEET_FILE = /^F1\s+"([^"]+)"/gm
@@ -115,6 +116,7 @@ async function collect(source: FileSource, file: HurtFile, signal: AbortSignal):
 export default function KiCadViewer(props: ViewerProps) {
   const { file, source } = props
   const [checks, setChecks] = useState<'closed' | 'open' | 'hidden'>('closed')
+  useEscape(checks === 'open', () => setChecks('hidden'))
   const [markers, setMarkers] = useState<DesignMarkers | undefined>(undefined)
   const [focus, setFocus] = useState<DesignFocus | null>(null)
   const state = useLoad(

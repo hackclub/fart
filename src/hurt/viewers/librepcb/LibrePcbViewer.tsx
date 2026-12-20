@@ -8,6 +8,7 @@ import type { Design } from '../../pcb/model'
 import PartsTable from '../altium/PartsTable'
 import TextViewer from '../TextViewer'
 import { loadLibrePcb, type LibrePcbOpened } from './load'
+import { useEscape } from '../../ui/useEscape'
 
 function partRows(design: Design) {
   if (design.board?.parts.length)
@@ -73,6 +74,7 @@ function Opened({
 }) {
   const { design, kind, boards, board, entry } = opened
   const [parts, setParts] = useState(false)
+  useEscape(parts, () => setParts(false))
   const table = useMemo(() => partRows(design), [design])
   const sheet = entry ? (design.schematic?.sheets.findIndex((s) => s.path === entry) ?? -1) : -1
   const label = kind === 'project' ? 'LibrePCB project' : `LibrePCB ${kind}`

@@ -8,6 +8,7 @@ import { ToolButton } from '../ui/parts'
 import HurtIcon, { type HurtIconName } from '../ui/HurtIcon'
 import Viewer from '../viewers/Viewer'
 import { kindIcon, kindLabel } from '../explorer/icons'
+import { useEscape } from '../ui/useEscape'
 
 const FIND_LIMIT = 20
 const TYPE_LIMIT = 8
@@ -321,6 +322,10 @@ function FindFile({ source, onOpen, hotkey }: { source: FileSource; onOpen: (pat
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const [open, setOpen] = useState(false)
+  useEscape(open, () => {
+    setQuery('')
+    input.current?.blur()
+  })
   const needle = query.trim().toLowerCase()
   const matches = useMemo(
     () => (needle ? source.files.filter((f) => f.path.toLowerCase().includes(needle)).slice(0, FIND_LIMIT) : []),
@@ -353,10 +358,6 @@ function FindFile({ source, onOpen, hotkey }: { source: FileSource; onOpen: (pat
       const step = event.key === 'ArrowDown' ? 1 : -1
       setActive((i) => Math.max(0, Math.min(matches.length - 1, i + step)))
     } else if (event.key === 'Enter') go(matches[active])
-    else if (event.key === 'Escape') {
-      setQuery('')
-      event.currentTarget.blur()
-    }
   }
 
   return (

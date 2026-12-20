@@ -10,6 +10,7 @@ import type { Design } from '../../pcb/model'
 import PartsTable from './PartsTable'
 import { loadAltiumDesign, type AltiumDesign } from './load'
 import type { AltiumProject } from './project'
+import { useEscape } from '../../ui/useEscape'
 
 const MPN = /^(manufacturer[ _]?part([ _]?(number|no\.?))?|mpn|part[ _]?number)$/i
 const SUPPLIER = /^(supplier[ _]?part|lcsc([ _]?part)?|digi-?key([ _]?part)?|mouser([ _]?part)?)$/i
@@ -64,6 +65,7 @@ function withMissing(design: Design, missing: string[]): Design {
 
 export default function AltiumViewer({ file, source, onOpen }: ViewerProps) {
   const [parts, setParts] = useState(false)
+  useEscape(parts, () => setParts(false))
   const state = useLoad<AltiumDesign>(
     ({ signal, progress }) =>
       loadAltiumDesign(source, file, { signal, onProgress: (message) => progress(null, message) }),
