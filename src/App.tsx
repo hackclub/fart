@@ -69,22 +69,6 @@ function RepoPicker({ initial, collapsible }: { initial: string; collapsible: bo
   )
 }
 
-function HomeLink() {
-  return (
-    <a
-      href="/"
-      className="fart-button fart-home"
-      onClick={(e) => {
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return
-        e.preventDefault()
-        navigate(null)
-      }}
-    >
-      FART
-    </a>
-  )
-}
-
 export default function App() {
   const repo = useRepo()
 
@@ -97,7 +81,6 @@ export default function App() {
             repo={repo}
             tools={
               <>
-                <HomeLink />
                 <RepoPicker initial={repo} collapsible />
                 <ThemeButton />
               </>
