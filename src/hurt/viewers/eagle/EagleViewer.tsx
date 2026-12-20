@@ -9,8 +9,6 @@ import LegacyEdaViewer from '../LegacyEdaViewer'
 import { loadEagle, type EagleInfo } from './load'
 import { useEscape } from '../../ui/useEscape'
 
-export { Drawing } from './Drawing'
-
 const KIND_LABEL = { board: 'Eagle board', schematic: 'Eagle schematic', library: 'Eagle library' }
 
 export default function EagleViewer(props: ViewerProps) {

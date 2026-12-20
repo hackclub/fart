@@ -559,10 +559,6 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-easyeda__sheet { fill: var(--color-ground); }
 .hurt-easyeda__image { display: flex; flex-direction: column; }
 
-.hurt-eagle__layers { position: absolute; inset: 0; }
-.hurt-eagle__layers.is-flipped { transform: scaleX(-1); }
-.hurt-eagle__layers > img { position: absolute; inset: 0; display: block; }
-.hurt-eagle__sheet { max-width: 18rem; }
 .hurt-legacy-eda__note { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
 .hurt-eagle .hurt-gerber__chip-text > span:first-child, .hurt-easyeda .hurt-gerber__chip-text > span:first-child { text-transform: none; }
 .hurt-eagle__parts { width: min(30rem, 50vw); overflow: auto; border-left: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); }
