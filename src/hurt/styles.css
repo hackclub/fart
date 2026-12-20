@@ -714,16 +714,12 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-pcb__body { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; }
 .hurt-pcb__side { width: 13.5rem; flex: none; overflow: auto; border-right: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); padding: 0.4rem 0; }
 .hurt-pcb__presets { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.2rem 0.6rem 0.5rem; }
-.hurt-pcb__view { display: flex; align-items: center; gap: 0.25rem; padding: 0.2rem 0.6rem 0.35rem; font-size: 0.75rem; color: var(--color-grey-3); }
-.hurt-pcb__view span { margin-right: auto; }
-.hurt-pcb__view button { font: inherit; font-size: 0.75rem; padding: 0.15rem 0.45rem; border: var(--border-hair) solid var(--hurt-line); background: transparent; color: var(--color-bone); cursor: pointer; }
-.hurt-pcb__view button:hover { background: var(--panel-wash); }
-.hurt-pcb__view button[aria-pressed='true'] { background: var(--color-bone); color: var(--color-onwhite); border-color: var(--color-bone); }
 .hurt-pcb__option { display: flex; align-items: center; gap: 0.45rem; padding: 0.22rem 0.6rem 0.45rem; font-size: 0.8125rem; font-weight: 400; color: var(--color-bone); cursor: pointer; }
 .hurt-pcb__option:hover { background: var(--panel-wash); }
 .hurt-pcb__option input { accent-color: var(--color-bone); margin: 0; }
 .hurt-pcb__presets button, .hurt-pcb__scope button, .hurt-pcb__chip { font: inherit; font-size: 0.75rem; padding: 0.15rem 0.45rem; border: var(--border-hair) solid var(--hurt-line); background: transparent; color: var(--color-bone); cursor: pointer; }
 .hurt-pcb__presets button:hover, .hurt-pcb__chip:hover { background: var(--panel-wash); }
+.hurt-pcb__presets button[aria-pressed='true'] { background: var(--color-bone); color: var(--color-onwhite); border-color: var(--color-bone); }
 .hurt-pcb__layer { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 0.45rem; padding: 0.22rem 0.6rem; font-weight: 400; cursor: pointer; }
 .hurt-pcb__layer:hover { background: var(--panel-wash); }
 .hurt-pcb__layer.is-empty { opacity: 0.45; }

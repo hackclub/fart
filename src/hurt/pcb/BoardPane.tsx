@@ -373,13 +373,33 @@ export default function BoardPane({
         </div>
         {side === 'layers' ? (
           <>
-            <div className="hurt-pcb__view" role="group" aria-label="View from">
-              <span>View from</span>
-              <button type="button" aria-pressed={!flipped} onClick={() => setFlipped(false)}>
+            {/* Top and Bottom show a side's layers as seen from that side; All and Copper keep the side. */}
+            <div className="hurt-pcb__presets">
+              <button type="button" onClick={() => only(() => true)}>
+                All
+              </button>
+              <button
+                type="button"
+                aria-pressed={!flipped}
+                onClick={() => {
+                  setFlipped(false)
+                  only((i) => board.layers[i].side !== 'bottom' && board.layers[i].kind !== 'courtyard')
+                }}
+              >
                 Top
               </button>
-              <button type="button" aria-pressed={flipped} onClick={() => setFlipped(true)}>
+              <button
+                type="button"
+                aria-pressed={flipped}
+                onClick={() => {
+                  setFlipped(true)
+                  only((i) => board.layers[i].side !== 'top' && board.layers[i].kind !== 'courtyard')
+                }}
+              >
                 Bottom
+              </button>
+              <button type="button" onClick={() => only((i) => ['copper', 'edge'].includes(board.layers[i].kind))}>
+                Copper
               </button>
             </div>
             {hasZones && (
@@ -388,26 +408,6 @@ export default function BoardPane({
                 Copper pours
               </label>
             )}
-            <div className="hurt-pcb__presets">
-              <button type="button" onClick={() => only(() => true)}>
-                All
-              </button>
-              <button
-                type="button"
-                onClick={() => only((i) => board.layers[i].side !== 'bottom' && board.layers[i].kind !== 'courtyard')}
-              >
-                Front
-              </button>
-              <button
-                type="button"
-                onClick={() => only((i) => board.layers[i].side !== 'top' && board.layers[i].kind !== 'courtyard')}
-              >
-                Back
-              </button>
-              <button type="button" onClick={() => only((i) => ['copper', 'edge'].includes(board.layers[i].kind))}>
-                Copper
-              </button>
-            </div>
             {order.map((index) => {
               const layer = board.layers[index]
               const { color } = layerColor(layer)
