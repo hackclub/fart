@@ -267,7 +267,7 @@ export default function SheetPane({
               placeholder="Filter symbols"
               aria-label="Filter symbols"
             />
-            <ul className="hurt-pcb__list">
+            <ul className="hurt-pcb__list is-parts">
               {symbolRows
                 .filter(({ sym }) => !query || [sym.ref, sym.value].some((t) => t?.toLowerCase().includes(query)))
                 .map(({ sym, index, sheetIndex }) => (

@@ -353,6 +353,41 @@ export default function BoardPane({
   return (
     <div className="hurt-pcb__body">
       <aside className="hurt-pcb__side" aria-label="Board">
+        {/* Top and Bottom show a side's layers as seen from that side. */}
+        <div className="hurt-pcb__view">
+          <div className="hurt-pcb__row">
+            <div className="hurt-pcb__seg" role="group" aria-label="Side">
+              <button
+                type="button"
+                aria-pressed={!flipped}
+                onClick={() => {
+                  setFlipped(false)
+                  only((i) => board.layers[i].side !== 'bottom' && board.layers[i].kind !== 'courtyard')
+                }}
+              >
+                Top
+              </button>
+              <button
+                type="button"
+                aria-pressed={flipped}
+                onClick={() => {
+                  setFlipped(true)
+                  only((i) => board.layers[i].side !== 'top' && board.layers[i].kind !== 'courtyard')
+                }}
+              >
+                Bottom
+              </button>
+            </div>
+            <button type="button" className="hurt-pcb__btn" onClick={() => stage.fit(true)} title="Fit the board">
+              Fit
+            </button>
+          </div>
+          {hasZones && (
+            <button type="button" className="hurt-pcb__btn" aria-pressed={fills} onClick={() => setFills(!fills)}>
+              Copper pours
+            </button>
+          )}
+        </div>
         <div className="hurt-pcb__tabs" role="tablist">
           {(['layers', 'parts', 'nets'] as const).map((tab) =>
             tab === 'parts' && partRows.length === 0 ? null : tab === 'nets' && netRows.length === 0 ? null : (
@@ -380,47 +415,30 @@ export default function BoardPane({
         </div>
         {side === 'layers' ? (
           <>
-            {/* Top and Bottom show a side's layers as seen from that side; All and Copper keep the side. */}
             <div className="hurt-pcb__presets">
-              <button type="button" onClick={() => only(() => true)}>
-                All
-              </button>
-              <button
-                type="button"
-                aria-pressed={!flipped}
-                onClick={() => {
-                  setFlipped(false)
-                  only((i) => board.layers[i].side !== 'bottom' && board.layers[i].kind !== 'courtyard')
-                }}
-              >
-                Top
-              </button>
-              <button
-                type="button"
-                aria-pressed={flipped}
-                onClick={() => {
-                  setFlipped(true)
-                  only((i) => board.layers[i].side !== 'top' && board.layers[i].kind !== 'courtyard')
-                }}
-              >
-                Bottom
-              </button>
-              <button type="button" onClick={() => only((i) => ['copper', 'edge'].includes(board.layers[i].kind))}>
-                Copper
-              </button>
+              <span>
+                <button type="button" onClick={() => only(() => true)}>
+                  Show all
+                </button>
+                <button type="button" onClick={() => only((i) => ['copper', 'edge'].includes(board.layers[i].kind))}>
+                  Copper
+                </button>
+              </span>
+              <span>Double-click a layer to show it alone</span>
             </div>
-            {hasZones && (
-              <label className="hurt-pcb__option">
-                <input type="checkbox" checked={fills} onChange={() => setFills(!fills)} />
-                Copper pours
-              </label>
-            )}
             {order.map((index) => {
               const layer = board.layers[index]
               const { color } = layerColor(layer)
               const count = compiled.layers[index]?.count ?? 0
               return (
-                <label key={index} className={count ? 'hurt-pcb__layer' : 'hurt-pcb__layer is-empty'}>
+                <label
+                  key={index}
+                  className={count ? 'hurt-pcb__layer' : 'hurt-pcb__layer is-empty'}
+                  onDoubleClick={(e) => {
+                    e.preventDefault()
+                    only((i) => i === index)
+                  }}
+                >
                   <input type="checkbox" checked={visible[index]} onChange={() => toggle(index)} />
                   <span className="hurt-pcb__swatch" style={{ background: color }} />
                   <span className="hurt-pcb__layer-text">
@@ -440,7 +458,7 @@ export default function BoardPane({
               placeholder={side === 'parts' ? 'Filter parts' : 'Filter nets'}
               aria-label={side === 'parts' ? 'Filter parts' : 'Filter nets'}
             />
-            <ul className="hurt-pcb__list">
+            <ul className={side === 'parts' ? 'hurt-pcb__list is-parts' : 'hurt-pcb__list'}>
               {side === 'parts'
                 ? partRows
                     .filter(
@@ -456,8 +474,9 @@ export default function BoardPane({
                         >
                           <span>{part.ref || '—'}</span>
                           <span>
-                            {part.value}
-                            {part.side === 'bottom' ? ' · bottom' : ''}
+                            {[part.value, part.footprint?.split(':').pop(), part.side === 'bottom' ? 'bottom' : '']
+                              .filter(Boolean)
+                              .join(' · ')}
                           </span>
                         </button>
                       </li>

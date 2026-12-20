@@ -708,22 +708,27 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-pcb__panel { flex: none; width: 26rem; max-width: 45%; min-height: 0; display: flex; flex-direction: column; border-left: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); }
 .hurt-pcb__panel[hidden] { display: none; }
 .hurt-pcb__body { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; }
-.hurt-pcb__side { width: 13.5rem; flex: none; overflow: auto; border-right: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); padding: 0.4rem 0; }
-.hurt-pcb__presets { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.2rem 0.6rem 0.5rem; }
-.hurt-pcb__option { display: flex; align-items: center; gap: 0.45rem; padding: 0.22rem 0.6rem 0.45rem; font-size: 0.8125rem; font-weight: 400; color: var(--color-bone); cursor: pointer; }
-.hurt-pcb__option:hover { background: var(--panel-wash); }
-.hurt-pcb__option input { accent-color: var(--color-bone); margin: 0; }
-.hurt-pcb__presets button, .hurt-pcb__scope button, .hurt-pcb__chip { font: inherit; font-size: 0.75rem; padding: 0.15rem 0.45rem; border: var(--border-hair) solid var(--hurt-line); background: transparent; color: var(--color-bone); cursor: pointer; }
-.hurt-pcb__presets button:hover, .hurt-pcb__chip:hover { background: var(--panel-wash); }
-.hurt-pcb__presets button[aria-pressed='true'] { background: var(--color-bone); color: var(--color-onwhite); border-color: var(--color-bone); }
-.hurt-pcb__layer { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 0.45rem; padding: 0.22rem 0.6rem; font-weight: 400; cursor: pointer; }
+.hurt-pcb__side { width: 17rem; flex: none; overflow: auto; border-right: var(--border-hair) solid var(--hurt-line); background: var(--color-ground); }
+.hurt-pcb__view { display: grid; gap: 0.4rem; padding: 0.75rem; border-bottom: var(--border-hair) solid var(--hurt-line); }
+.hurt-pcb__row { display: flex; gap: 0.4rem; }
+.hurt-pcb__seg { flex: 1 1 0; display: flex; border: var(--border-hair) solid var(--hurt-line); }
+.hurt-pcb__seg button, .hurt-pcb__btn { flex: 1 1 0; font: inherit; font-family: var(--font-mono); font-size: 0.75rem; padding: 0.4rem 0.6rem; border: 0; background: transparent; color: var(--color-grey-3); cursor: pointer; }
+.hurt-pcb__btn { flex: none; border: var(--border-hair) solid var(--hurt-line); color: var(--color-bone); }
+.hurt-pcb__seg button:hover, .hurt-pcb__btn:hover { background: var(--panel-wash); color: var(--color-bone); }
+.hurt-pcb__seg button[aria-pressed='true'], .hurt-pcb__btn[aria-pressed='true'] { background: var(--color-bone); color: var(--color-onwhite); border-color: var(--color-bone); }
+.hurt-pcb__presets { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.6rem; align-items: start; padding: 0.15rem 0.75rem 0.5rem; font-family: var(--font-mono); font-size: 0.7rem; line-height: 1.4; color: var(--color-grey-3); }
+.hurt-pcb__presets > span:first-child { display: grid; justify-items: start; }
+.hurt-pcb__presets button { font: inherit; padding: 0; border: 0; background: transparent; color: var(--color-bone); cursor: pointer; text-decoration: underline; text-underline-offset: 0.15em; }
+.hurt-pcb__scope button, .hurt-pcb__chip { font: inherit; font-size: 0.75rem; padding: 0.15rem 0.45rem; border: var(--border-hair) solid var(--hurt-line); background: transparent; color: var(--color-bone); cursor: pointer; }
+.hurt-pcb__chip:hover { background: var(--panel-wash); }
+.hurt-pcb__layer { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 0.55rem; padding: 0.28rem 0.75rem; font-weight: 400; cursor: pointer; user-select: none; }
 .hurt-pcb__layer:hover { background: var(--panel-wash); }
 .hurt-pcb__layer.is-empty { opacity: 0.45; }
 .hurt-pcb__layer input { accent-color: var(--color-bone); margin: 0; }
-.hurt-pcb__swatch { width: 0.7rem; height: 0.7rem; }
+.hurt-pcb__swatch { width: 0.75rem; height: 0.75rem; outline: var(--border-hair) solid rgba(255, 255, 255, 0.25); outline-offset: -1px; }
 .hurt-pcb__layer-text { display: grid; min-width: 0; font-size: 0.8125rem; color: var(--color-bone); }
 .hurt-pcb__file { font-size: 0.7rem; color: var(--color-grey-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hurt-pcb__sheet { display: block; width: 100%; text-align: left; font: inherit; font-size: 0.8125rem; padding: 0.25rem 0.6rem; border: 0; background: transparent; color: var(--color-bone); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hurt-pcb__sheet { display: block; width: 100%; text-align: left; font: inherit; font-size: 0.8125rem; padding: 0.3rem 0.75rem; border: 0; background: transparent; color: var(--color-bone); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hurt-pcb__sheet:hover { background: var(--panel-wash); }
 .hurt-pcb__sheet.is-active { background: var(--panel-wash); font-weight: 600; }
 .hurt-pcb__stage { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; background: #001023; }
@@ -744,7 +749,7 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-pcb__scope button[aria-pressed='true'] { background: var(--panel-wash); font-weight: 600; }
 .hurt-pcb__muted { margin: 0.4rem 0 0; color: var(--color-grey-3); font-size: 0.75rem; }
 .hurt-pcb__label { margin: 0.5rem 0 0.2rem; font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--color-grey-3); }
-.hurt-pcb__side > .hurt-pcb__label { padding: 0 0.6rem; }
+.hurt-pcb__side > .hurt-pcb__label { padding: 0 0.75rem; }
 .hurt-pcb__pins { list-style: none; margin: 0; padding: 0; display: grid; }
 .hurt-pcb__pins button { display: flex; justify-content: space-between; gap: 0.6rem; width: 100%; font: inherit; font-size: 0.8125rem; padding: 0.15rem 0.2rem; border: 0; background: transparent; color: var(--color-bone); cursor: pointer; text-align: left; }
 .hurt-pcb__pins button:hover { background: var(--panel-wash); }
@@ -754,17 +759,19 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-pcb__props dt { color: var(--color-grey-3); font-size: 0.75rem; overflow: hidden; text-overflow: ellipsis; }
 .hurt-pcb__props dd { margin: 0; word-break: break-word; }
 .hurt-pcb__notes { margin: 0; padding: 0.3rem 0.8rem 0.3rem 1.8rem; font-size: 0.75rem; color: var(--color-warn); border-bottom: var(--border-hair) solid var(--hurt-line); }
-.hurt-pcb__tabs { display: flex; gap: 0; margin: 0 0.6rem 0.5rem; border: var(--border-hair) solid var(--hurt-line); }
-.hurt-pcb__tabs button { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font: inherit; font-size: 0.75rem; line-height: 1.2; padding: 0.25rem 0.3rem; border: 0; background: transparent; color: var(--color-grey-3); cursor: pointer; white-space: nowrap; }
-.hurt-pcb__tabs button span { font-size: 0.65rem; font-weight: 400; opacity: 0.75; }
-.hurt-pcb__tabs button + button { border-left: var(--border-hair) solid var(--hurt-line); }
-.hurt-pcb__tabs button[aria-selected='true'] { background: var(--panel-wash); color: var(--color-bone); font-weight: 600; }
-.hurt-pcb__filter { display: block; width: calc(100% - 1.2rem); margin: 0 0.6rem 0.4rem; font: inherit; font-size: 0.8125rem; padding: 0.25rem 0.4rem; border: var(--border-hair) solid var(--hurt-line); background: transparent; color: var(--color-bone); }
-.hurt-pcb__list { list-style: none; margin: 0; padding: 0; }
-.hurt-pcb__list button { display: flex; justify-content: space-between; gap: 0.6rem; width: 100%; font: inherit; font-size: 0.8125rem; padding: 0.2rem 0.6rem; border: 0; background: transparent; color: var(--color-bone); cursor: pointer; text-align: left; }
+.hurt-pcb__tabs { display: flex; gap: 0.15rem; padding: 0 0.3rem; margin-bottom: 0.6rem; border-bottom: var(--border-hair) solid var(--hurt-line); overflow-x: auto; scrollbar-width: none; }
+.hurt-pcb__tabs button { flex: none; display: flex; align-items: baseline; gap: 0.3rem; font: inherit; font-family: var(--font-mono); font-size: 0.75rem; padding: 0.6rem 0.45rem 0.5rem; border: 0; background: transparent; color: var(--color-grey-3); cursor: pointer; white-space: nowrap; box-shadow: inset 0 -2px 0 transparent; }
+.hurt-pcb__tabs button span { font-size: 0.65rem; font-weight: 400; color: var(--color-grey-3); }
+.hurt-pcb__tabs button:hover { color: var(--color-bone); }
+.hurt-pcb__tabs button[aria-selected='true'] { color: var(--color-bone); font-weight: 600; box-shadow: inset 0 -2px 0 var(--color-bone); }
+.hurt-pcb__filter { display: block; width: calc(100% - 1.2rem); margin: 0 0.6rem 0.4rem; font: inherit; font-size: 0.8125rem; padding: 0.4rem 0.5rem; border: var(--border-hair) solid var(--hurt-line); background: transparent; color: var(--color-bone); }
+.hurt-pcb__list { list-style: none; margin: 0; padding: 0 0 0.5rem; }
+.hurt-pcb__list button { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6rem; width: 100%; font: inherit; font-size: 0.8125rem; padding: 0.3rem 0.75rem; border: 0; background: transparent; color: var(--color-bone); cursor: pointer; text-align: left; }
 .hurt-pcb__list button:hover, .hurt-pcb__list button[aria-pressed='true'] { background: var(--panel-wash); }
-.hurt-pcb__list button span:first-child { white-space: nowrap; }
+.hurt-pcb__list button span:first-child { white-space: nowrap; font-family: var(--font-mono); font-size: 0.75rem; }
 .hurt-pcb__list button span:last-child { color: var(--color-grey-3); font-size: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hurt-pcb__list.is-parts button { justify-content: flex-start; }
+.hurt-pcb__list.is-parts button span:first-child { font-weight: 600; min-width: 2.2rem; }
 .hurt-pcb__readout { position: absolute; left: 50%; top: 0.5rem; transform: translateX(-50%); pointer-events: none; }
 .hurt-pcb__readout .hurt-gerber__readout { position: static; }
 .hurt-pcb__hint.is-dark { color: #b7c0cc; }
