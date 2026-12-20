@@ -56,8 +56,8 @@ export function fillSheetNets(schematic: Schematic) {
       shapeNode.set(i, node)
       const p = s.shape.pts
       wires.push({ node, pts: p })
-      at(p[0]!, p[1]!, node)
-      at(p[p.length - 2]!, p[p.length - 1]!, node)
+      // Every corner of a wire is the end of one of its segments, where pins and other wires can meet it.
+      for (let k = 0; k + 1 < p.length; k += 2) at(p[k]!, p[k + 1]!, node)
     })
     const onWires = (x: number, y: number, node: number) => {
       for (const w of wires) if (onLine(x, y, w.pts)) join(w.node, node)
@@ -74,12 +74,17 @@ export function fillSheetNets(schematic: Schematic) {
       at(label.x, label.y, node)
       onWires(label.x, label.y, node)
       if (label.scope === 'hier') {
-        hier.push({ sheet: sheetIndex, name: label.name, node })
+        hier.push({
+          sheet: sheetIndex,
+          name: schematic.netNamesIgnoreCase ? label.name.toLowerCase() : label.name,
+          node,
+        })
         labelNames.set(node, { name: prefix + label.name, rank: 1 })
         continue
       }
       const local = label.scope === 'local'
-      const k = local ? `${sheetIndex}|${label.name}` : label.name
+      const name = schematic.netNamesIgnoreCase ? label.name.toLowerCase() : label.name
+      const k = local ? `${sheetIndex}|${name}` : name
       const other = byName.get(k)
       if (other === undefined) byName.set(k, node)
       else join(other, node)
@@ -90,7 +95,7 @@ export function fillSheetNets(schematic: Schematic) {
         const node = add()
         at(pin.x, pin.y, node)
         onWires(pin.x, pin.y, node)
-        linkPins.set(`${link.sheet}|${pin.name}`, node)
+        linkPins.set(`${link.sheet}|${schematic.netNamesIgnoreCase ? pin.name.toLowerCase() : pin.name}`, node)
       }
     const pinNodes = sheet.pins.map((pin) => {
       const node = add()

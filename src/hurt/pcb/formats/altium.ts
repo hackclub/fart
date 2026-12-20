@@ -820,7 +820,9 @@ function boardBounds(items: Item[], holes: Hole[], edgeLayer: number): Bounds {
 }
 
 // One sheet per SchDoc in the order given, with sheet symbols linked to the sheets whose files they name.
-export function altiumSchematic(documents: { name: string; doc: SchDocument }[], title: string): Schematic {
+// The project's net identifier scope, as Altium saves it: 0 automatic, 1 flat, 2 hierarchical, 3 global, 4 strict
+// hierarchical.
+export function altiumSchematic(documents: { name: string; doc: SchDocument }[], title: string, scope = 0): Schematic {
   const key = (name: string) => name.replace(/\\/g, '/').split('/').pop()!.toLowerCase()
   const byFile = new Map<string, number>()
   documents.forEach((d, i) => {
@@ -831,7 +833,7 @@ export function altiumSchematic(documents: { name: string; doc: SchDocument }[],
     for (const link of doc.links) {
       const target = byFile.get(key(link.file))
       if (target === undefined || target === i) continue
-      sheets[i].links.push({ bbox: link.bbox, sheet: target, name: link.name })
+      sheets[i].links.push({ bbox: link.bbox, sheet: target, name: link.name, pins: link.pins })
       if (sheets[target].parent < 0) sheets[target].parent = i
     }
   })
@@ -846,8 +848,18 @@ export function altiumSchematic(documents: { name: string; doc: SchDocument }[],
       seen.add(p)
     }
   })
+  // Automatic scope: with sheet entries the design is hierarchical (net labels stay on their sheet, ports meet their
+  // entries); with ports but no entries it is flat (ports join every sheet); with neither, net labels do too.
+  const entries = sheets.some((s) => s.links.some((l) => l.pins?.length))
+  const ports = sheets.some((s) => s.labels?.some((l) => l.scope === 'hier'))
+  const mode = scope >= 1 && scope <= 4 ? scope : entries ? 2 : ports ? 1 : 3
+  for (const s of sheets)
+    for (const l of s.labels ?? []) {
+      if (l.scope === 'hier' && (mode === 1 || mode === 3)) l.scope = 'global'
+      else if (l.scope === 'local' && mode === 3) l.scope = 'global'
+    }
   const notes = documents.flatMap(({ doc }) => doc.notes)
-  return { title, sheets, nets: [], notes: [...new Set(notes)] }
+  return { title, sheets, nets: [], notes: [...new Set(notes)], netNamesIgnoreCase: true }
 }
 
 // Files are a board and the schematics in project order. With a project file among them every schematic is a sheet;
@@ -869,7 +881,9 @@ export function readAltium(files: { name: string; bytes: ArrayBuffer }[], title:
   const pcb = files.find((f) => /\.pcbdoc$/i.test(f.name))
   const sch = files.filter((f) => /\.schdoc$/i.test(f.name))
   const project = files.find((f) => /\.prjpcb$/i.test(f.name))
-  const parameters = project ? projectParameters(new TextDecoder().decode(project.bytes)) : {}
+  const projectText = project ? new TextDecoder().decode(project.bytes) : ''
+  const parameters = project ? projectParameters(projectText) : {}
+  const scope = Number(/^HierarchyMode=(\d+)/m.exec(projectText)?.[1] ?? 0)
   const board = pcb ? altiumBoard(readPcbDoc(new Uint8Array(pcb.bytes)), title || pcb.name, parameters) : null
   let documents = sch.map((f) => ({ name: f.name, doc: readSchDoc(new Uint8Array(f.bytes), f.name, parameters) }))
   if (!project && documents.length > 1) {
@@ -878,6 +892,6 @@ export function readAltium(files: { name: string; bytes: ArrayBuffer }[], title:
     for (const i of keep) for (const link of all.sheets[i].links) keep.add(link.sheet)
     documents = documents.filter((_, i) => keep.has(i))
   }
-  const schematic = documents.length ? altiumSchematic(documents, title) : null
+  const schematic = documents.length ? altiumSchematic(documents, title, scope) : null
   return { board, schematic }
 }

@@ -10,6 +10,7 @@ import {
   type Sheet,
   type Shape,
   type SchPin,
+  type SheetLabel,
 } from '../../pcb/model'
 import { SCHEMATIC_COLORS as C } from '../../pcb/palette'
 import { bool, coord, num, openAltium, readLengthPrefixed, type Point, type Props } from './records'
@@ -106,7 +107,7 @@ export interface SchComponent {
 export interface SchDocument {
   sheet: Omit<Sheet, 'path' | 'file' | 'links'>
   // Sheet symbols, with the file each one places.
-  links: { bbox: Bounds; file: string; name: string }[]
+  links: { bbox: Bounds; file: string; name: string; pins: { name: string; x: number; y: number }[] }[]
   components: SchComponent[]
   notes: string[]
 }
@@ -330,6 +331,12 @@ export function readSchDoc(
   // Where wires and buses end, to find which end of a port they meet.
   const endKey = (p: Point) => `${Math.round(p.x * 100)},${Math.round(p.y * 100)}`
   const wireEnds = new Set<string>()
+  // Net names on the sheet: net labels local, ports hierarchical, power ports global, until the project says how its
+  // sheets are joined.
+  const labels: SheetLabel[] = []
+  const netLabel = (name: string, p: Point, scope: SheetLabel['scope']) => {
+    if (name.trim()) labels.push({ name: name.trim(), x: px(p.x), y: py(p.y), scope })
+  }
   for (const r of records)
     if (isRecord(r, R.WIRE) || isRecord(r, R.BUS)) for (const p of wirePoints(r)) wireEnds.add(endKey(p))
 
@@ -566,6 +573,7 @@ export function readSchDoc(
         break
       }
       case R.NET_LABEL:
+        netLabel(r.get('TEXT') ?? '', at(r), 'local')
         text(
           at(r),
           r.get('TEXT') ?? '',
@@ -683,6 +691,7 @@ export function readSchDoc(
       draw([along(10, -6), along(10, 6)])
     }
     const label = r.get('TEXT') ?? ''
+    netLabel(label, c, 'global')
     if (bool(r, 'SHOWNETNAME') || !r.has('SHOWNETNAME')) {
       const p = along(reach + 3)
       // Text beyond the symbol's far end: above or below it for vertical ports, beside it for horizontal ones.
@@ -703,6 +712,7 @@ export function readSchDoc(
     const length = Math.hypot(to.x - from.x, to.y - from.y) || 1
     const away = { x: (to.x - from.x) / length, y: (to.y - from.y) / length }
     hierLabel(from, away, IO[num(r, 'IOTYPE')] ?? 'passive', r.get('NAME') ?? '', fontSize(r), 'label')
+    netLabel(r.get('NAME') ?? '', from, 'hier')
   }
 
   // A hierarchical label's shape at `p` (KiCad's templates, in half text heights), running along `away`, then its text.
@@ -742,6 +752,7 @@ export function readSchDoc(
     ]
     line(box, C.sheet, WIRE_WIDTH * 1.5, 'sheet', -1, true)
     const kids = children.get(index) ?? []
+    const entries: { name: string; x: number; y: number }[] = []
     for (const e of kids) {
       if (!isRecord(e, R.SHEET_ENTRY)) continue
       const side = num(e, 'SIDE')
@@ -756,6 +767,7 @@ export function readSchDoc(
               : { x: c.x, y: c.y - d }
       const inward =
         side === 1 ? { x: -1, y: 0 } : side === 2 ? { x: 0, y: -1 } : side === 3 ? { x: 0, y: 1 } : { x: 1, y: 0 }
+      if (e.get('NAME')) entries.push({ name: e.get('NAME')!.trim(), x: px(p.x), y: py(p.y) })
       // KiCad draws a sheet pin's shape from inside the sheet, so an input points in and an output out.
       const io = IO[num(e, 'IOTYPE')] ?? 'passive'
       hierLabel(
@@ -774,6 +786,7 @@ export function readSchDoc(
         bbox: { minX: px(c.x), minY: py(c.y), maxX: px(c.x + w), maxY: py(c.y - h) },
         file,
         name: sheetName || file,
+        pins: entries,
       })
   }
 
@@ -858,6 +871,7 @@ export function readSchDoc(
       symbols,
       pins,
       bounds,
+      ...(labels.length ? { labels } : {}),
     },
     links,
     components: componentList,

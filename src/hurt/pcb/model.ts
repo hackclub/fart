@@ -161,6 +161,8 @@ export interface Schematic {
   nets: string[]
   // KiCad 5 names a net with no label after a pin's number alone; later versions use its name.
   padNetNames?: boolean
+  // Altium treats net names that differ only in case as one net.
+  netNamesIgnoreCase?: boolean
   notes: string[]
 }
 

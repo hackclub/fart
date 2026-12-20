@@ -761,8 +761,16 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
     partId: string,
     part: number | undefined,
     placedAttrs: Map<string, ProRecord> = new Map(),
+    netName?: string,
   ) => {
     const symStyles = fontStyles(sym)
+    const pinText = new Map<string, Map<string, string>>()
+    for (const r of sym.records)
+      if (r[0] === 'ATTR' && (r[3] === 'NUMBER' || r[3] === 'NAME') && typeof r[4] === 'string') {
+        let m = pinText.get(str(r[2]))
+        if (!m) pinText.set(str(r[2]), (m = new Map()))
+        m.set(str(r[3]), r[4])
+      }
     const filtered = sym.records.some((r) => r[0] === 'PART' && r[1] === partId)
     const hiddenPins = new Set<string>()
     const tables = new Map<string, TableInfo>()
@@ -789,6 +797,11 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
           const len = n(rec, 6, 10)
           const rad = (n(rec, 7) * Math.PI) / 180
           s.line(mapPts(t, [x, y, x + len * Math.cos(rad), y + len * Math.sin(rad)]), C.pin, WIRE, 'pin', part)
+          // The pin's own end, (x, y), is where wires meet it; a net port's pin names the net it touches.
+          const [px, py] = mapPts(t, [x, y])
+          const texts = pinText.get(str(rec[1]))
+          if (netName) s.netLabel(netName, px!, py!)
+          else if (part !== undefined) s.pin(part, texts?.get('NUMBER') ?? '', texts?.get('NAME'), px!, py!)
           break
         }
         case 'ATTR': {
@@ -906,8 +919,13 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
         for (const seg of segments) {
           if (!Array.isArray(seg) || seg.length < 4) continue
           const pts = seg.map((v) => n([v], 0))
-          if (rec[0] === 'WIRE') s.line(mapPts(IDENTITY, pts), C.wire, WIRE, 'wire')
-          else s.line(mapPts(IDENTITY, pts), C.bus, WIRE * 3, 'bus')
+          if (rec[0] === 'WIRE') {
+            const mapped = mapPts(IDENTITY, pts)
+            s.line(mapped, C.wire, WIRE, 'wire')
+            // EasyEDA Pro keeps each wire's net name on the wire itself.
+            const net = attrsOf.get(str(rec[1]))?.get('NET')
+            if (net) s.netLabel(net, mapped[0]!, mapped[1]!)
+          } else s.line(mapPts(IDENTITY, pts), C.bus, WIRE * 3, 'bus')
         }
         break
       }
@@ -942,7 +960,10 @@ export function readProSheet(archive: ProArchive, doc: ProDocument, name: string
           part = s.symbol({ ref, value, props })
         }
         const t: Transform = { cx: n(rec, 3), cy: n(rec, 4), rotation: n(rec, 5), mirror: shown(rec[6]) }
-        symbol(sym, t, attrs, str(rec[2]), part, placedOf.get(id))
+        // A part with no designator, such as a GND or VCC flag, is a net port named by its Name.
+        const port =
+          !drawing && !attrs.get('Designator') ? attrs.get('Global Net Name') || attrs.get('Name') : undefined
+        symbol(sym, t, attrs, str(rec[2]), part, placedOf.get(id), port || undefined)
         break
       }
       case 'JUNCTION':
