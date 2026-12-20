@@ -110,17 +110,17 @@ export default function PcbViewer({
       >
         {hasBoard && (
           <>
+            {hasSchematic && (
+              <TextToggle active={showing === 'schematic'} onClick={() => setTab('schematic')}>
+                Schematic
+              </TextToggle>
+            )}
             <TextToggle active={showing === 'board'} onClick={() => setTab('board')}>
               Board
             </TextToggle>
             <TextToggle active={showing === '3d'} onClick={() => setTab('3d')}>
               3D
             </TextToggle>
-            {hasSchematic && (
-              <TextToggle active={showing === 'schematic'} onClick={() => setTab('schematic')}>
-                Schematic
-              </TextToggle>
-            )}
             <ToolDivider />
           </>
         )}
