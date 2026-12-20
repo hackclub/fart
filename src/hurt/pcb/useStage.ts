@@ -49,9 +49,10 @@ export function useStage(canvas: React.RefObject<HTMLCanvasElement | null>, opti
     const start = performance.now()
     draw(view.current)
     slow.current = performance.now() - start > SLOW_FRAME_MS
-    if (!slow.current) return
-    if (moving.current) surface.keepFrame()
-    else if (overview.current.stale) {
+    // A design can be quick zoomed in and slow zoomed out, so the overview is kept whenever the design changes.
+    if (moving.current) {
+      if (slow.current) surface.keepFrame()
+    } else if (overview.current.stale) {
       window.clearTimeout(overview.current.timer)
       overview.current.timer = window.setTimeout(() => {
         const { surface, bounds, draw } = opts.current

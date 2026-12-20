@@ -148,9 +148,15 @@ class Surface {
   // The whole design drawn once, for what a kept frame doesn't cover when zooming out or panning past its edge. Drawn
   // in one go so the canvas is back to its own frame before the browser shows it.
   keepOverview(view: View, draw: (view: View) => void) {
-    if (!this.painted) return
-    this.keepFrame()
-    draw(view)
+    const painted = this.painted
+    if (!painted) return
+    const same =
+      painted.flipped === view.flipped &&
+      [painted.zoom - view.zoom, painted.panX - view.panX, painted.panY - view.panY].every((d) => Math.abs(d) < 1e-6)
+    if (!same) {
+      this.keepFrame()
+      draw(view)
+    }
     const o = this.#overview
     if (o.width !== this.canvas.width || o.height !== this.canvas.height) {
       o.width = this.canvas.width
@@ -158,6 +164,7 @@ class Surface {
     }
     o.getContext('2d')!.drawImage(this.canvas, 0, 0)
     this.#overviewView = { ...view }
+    if (same) return
     this.ctx.setTransform(1, 0, 0, 1, 0, 0)
     this.ctx.globalAlpha = 1
     this.ctx.globalCompositeOperation = 'copy'
