@@ -59,6 +59,11 @@ export function fillSheetNets(schematic: Schematic) {
       // Every corner of a wire is the end of one of its segments, where pins and other wires can meet it.
       for (let k = 0; k + 1 < p.length; k += 2) at(p[k]!, p[k + 1]!, node)
     })
+    for (const [x1, y1, x2, y2] of sheet.ties ?? []) {
+      const node = add()
+      at(x1, y1, node)
+      at(x2, y2, node)
+    }
     const onWires = (x: number, y: number, node: number) => {
       for (const w of wires) if (onLine(x, y, w.pts)) join(w.node, node)
     }

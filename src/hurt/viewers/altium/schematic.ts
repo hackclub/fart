@@ -52,6 +52,10 @@ const R = {
   PARAMETER: 41,
   IMPLEMENTATION_LIST: 44,
   NOTE: 209,
+  HARNESS_CONNECTOR: 215,
+  HARNESS_ENTRY: 216,
+  HARNESS_TYPE: 217,
+  SIGNAL_HARNESS: 218,
 } as const
 
 const U = 0.254
@@ -104,20 +108,45 @@ export interface SchComponent {
   parameters: Record<string, string>
 }
 
+// Signal harnesses joined into one harness, with what they meet: harness connectors' entries (where wires meet them),
+// the harness types of its connectors, ports and sheet entries, its ports, its sheet entries and the net labels on it.
+export interface SchHarness {
+  types: string[]
+  entries: { name: string; x: number; y: number }[]
+  ports: string[]
+  links: { link: number; name: string }[]
+  labels: string[]
+}
+
 export interface SchDocument {
   sheet: Omit<Sheet, 'path' | 'file' | 'links'>
   // Sheet symbols, with the file each one places.
   links: { bbox: Bounds; file: string; name: string; pins: { name: string; x: number; y: number }[] }[]
+  harnesses: SchHarness[]
   components: SchComponent[]
   notes: string[]
 }
 
+// The sheet's records, and the harness records Altium keeps in a stream of their own.
 function readRecords(bytes: Uint8Array) {
   const container = openAltium(bytes)
-  if (container.kind === 'ascii') return container.records
+  if (container.kind === 'ascii') return { records: container.records, additional: [] }
   const stream = container.file.read('FileHeader')
   if (!stream) throw new Error('This schematic has no FileHeader stream, so there is nothing to draw.')
-  return readLengthPrefixed(stream)
+  return { records: readLengthPrefixed(stream), additional: readLengthPrefixed(container.file.read('Additional')) }
+}
+
+function onPolyline(p: Point, pts: Point[]) {
+  for (let k = 1; k < pts.length; k++) {
+    const a = pts[k - 1]
+    const b = pts[k]
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const len = dx * dx + dy * dy
+    const t = len === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len))
+    if (Math.hypot(a.x + dx * t - p.x, a.y + dy * t - p.y) < 0.01) return true
+  }
+  return false
 }
 
 type Io = 'input' | 'output' | 'bidi' | 'passive'
@@ -169,7 +198,9 @@ export function readSchDoc(
   name: string,
   projectParameters: Record<string, string> = {},
 ): SchDocument {
-  const records = readRecords(bytes).filter((r) => !r.has('HEADER') || r.has('RECORD'))
+  const read = readRecords(bytes)
+  const records = read.records.filter((r) => !r.has('HEADER') || r.has('RECORD'))
+  const additional = read.additional.filter((r) => !r.has('HEADER') || r.has('RECORD'))
   const shapes: SchShape[] = []
   const lettering = new WeakSet<SchShape>()
   const pins: SchPin[] = []
@@ -334,6 +365,9 @@ export function readSchDoc(
   // Net names on the sheet: net labels local, ports hierarchical, power ports global, until the project says how its
   // sheets are joined.
   const labels: SheetLabel[] = []
+  const netLabelsAt: { name: string; p: Point }[] = []
+  const harnessPorts: { name: string; type: string; ends: Point[] }[] = []
+  const harnessLinks: { name: string; type: string; p: Point; link: number }[] = []
   const netLabel = (name: string, p: Point, scope: SheetLabel['scope']) => {
     if (name.trim()) labels.push({ name: name.trim(), x: px(p.x), y: py(p.y), scope })
   }
@@ -574,6 +608,7 @@ export function readSchDoc(
       }
       case R.NET_LABEL:
         netLabel(r.get('TEXT') ?? '', at(r), 'local')
+        if (r.get('TEXT')) netLabelsAt.push({ name: r.get('TEXT')!.trim(), p: at(r) })
         text(
           at(r),
           r.get('TEXT') ?? '',
@@ -712,7 +747,9 @@ export function readSchDoc(
     const length = Math.hypot(to.x - from.x, to.y - from.y) || 1
     const away = { x: (to.x - from.x) / length, y: (to.y - from.y) / length }
     hierLabel(from, away, IO[num(r, 'IOTYPE')] ?? 'passive', r.get('NAME') ?? '', fontSize(r), 'label')
-    netLabel(r.get('NAME') ?? '', from, 'hier')
+    if (r.get('HARNESSTYPE'))
+      harnessPorts.push({ name: (r.get('NAME') ?? '').trim(), type: r.get('HARNESSTYPE')!, ends: [c, end] })
+    else netLabel(r.get('NAME') ?? '', from, 'hier')
   }
 
   // A hierarchical label's shape at `p` (KiCad's templates, in half text heights), running along `away`, then its text.
@@ -753,6 +790,7 @@ export function readSchDoc(
     line(box, C.sheet, WIRE_WIDTH * 1.5, 'sheet', -1, true)
     const kids = children.get(index) ?? []
     const entries: { name: string; x: number; y: number }[] = []
+    const harnessEntries: { name: string; type: string; p: Point }[] = []
     for (const e of kids) {
       if (!isRecord(e, R.SHEET_ENTRY)) continue
       const side = num(e, 'SIDE')
@@ -767,7 +805,9 @@ export function readSchDoc(
               : { x: c.x, y: c.y - d }
       const inward =
         side === 1 ? { x: -1, y: 0 } : side === 2 ? { x: 0, y: -1 } : side === 3 ? { x: 0, y: 1 } : { x: 1, y: 0 }
-      if (e.get('NAME')) entries.push({ name: e.get('NAME')!.trim(), x: px(p.x), y: py(p.y) })
+      if (e.get('HARNESSTYPE'))
+        harnessEntries.push({ name: (e.get('NAME') ?? '').trim(), type: e.get('HARNESSTYPE')!, p })
+      else if (e.get('NAME')) entries.push({ name: e.get('NAME')!.trim(), x: px(p.x), y: py(p.y) })
       // KiCad draws a sheet pin's shape from inside the sheet, so an input points in and an output out.
       const io = IO[num(e, 'IOTYPE')] ?? 'passive'
       hierLabel(
@@ -781,13 +821,140 @@ export function readSchDoc(
     }
     const file = kids.find((k) => isRecord(k, R.FILE_NAME))?.get('TEXT') ?? ''
     const sheetName = kids.find((k) => isRecord(k, R.SHEET_NAME))?.get('TEXT') ?? ''
-    if (file)
-      links.push({
-        bbox: { minX: px(c.x), minY: py(c.y), maxX: px(c.x + w), maxY: py(c.y - h) },
-        file,
-        name: sheetName || file,
-        pins: entries,
-      })
+    if (!file) return
+    for (const e of harnessEntries) harnessLinks.push({ ...e, link: links.length })
+    links.push({
+      bbox: { minX: px(c.x), minY: py(c.y), maxX: px(c.x + w), maxY: py(c.y - h) },
+      file,
+      name: sheetName || file,
+      pins: entries,
+    })
+  }
+
+  // Harness connectors as boxes with their entries' names inside, signal harnesses as thick bus-coloured lines.
+  const extraOwner = (r: Props) => (r.get('OWNERINDEXADDITIONALLIST') === 'T' ? Number(r.get('OWNERINDEX') ?? 0) : -1)
+  const connectors: { type: string; primary: Point; entries: { name: string; p: Point }[] }[] = []
+  const harnessLines: Point[][] = []
+  additional.forEach((r, index) => {
+    if (isRecord(r, R.SIGNAL_HARNESS)) {
+      const pts = points(r)
+      line(pts, C.bus, BUS_WIDTH * 2, 'bus', -1)
+      if (pts.length >= 2) harnessLines.push(pts)
+      return
+    }
+    if (!isRecord(r, R.HARNESS_CONNECTOR)) return
+    const c = at(r)
+    const w = coord(r, 'XSIZE')
+    const h = coord(r, 'YSIZE')
+    const side = num(r, 'HARNESSCONNECTORSIDE')
+    const d = coord(r, 'PRIMARYCONNECTIONPOSITION')
+    line(
+      [
+        { x: c.x, y: c.y },
+        { x: c.x + w, y: c.y },
+        { x: c.x + w, y: c.y - h },
+        { x: c.x, y: c.y - h },
+      ],
+      C.bus,
+      WIRE_WIDTH * 1.5,
+      'sheet',
+      -1,
+      true,
+    )
+    const primary =
+      side === 1
+        ? { x: c.x + w, y: c.y - d }
+        : side === 2
+          ? { x: c.x + d, y: c.y }
+          : side === 3
+            ? { x: c.x + d, y: c.y - h }
+            : { x: c.x, y: c.y - d }
+    const connector = { type: '', primary, entries: [] as { name: string; p: Point }[] }
+    for (const e of additional) {
+      if (extraOwner(e) !== index) continue
+      if (isRecord(e, R.HARNESS_TYPE)) {
+        connector.type = (e.get('TEXT') ?? '').trim()
+        if (!bool(e, 'ISHIDDEN')) text(at(e), connector.type, fontSize(e), C.labelHier, 'sheet', -1)
+        continue
+      }
+      if (!isRecord(e, R.HARNESS_ENTRY) || !e.get('NAME')) continue
+      const es = num(e, 'SIDE')
+      const ed = (num(e, 'DISTANCEFROMTOP') + num(e, 'DISTANCEFROMTOP_FRAC1') / 1_000_000) * 10
+      const p =
+        es === 1
+          ? { x: c.x + w, y: c.y - ed }
+          : es === 2
+            ? { x: c.x + ed, y: c.y }
+            : es === 3
+              ? { x: c.x + ed, y: c.y - h }
+              : { x: c.x, y: c.y - ed }
+      const name = e.get('NAME')!.trim()
+      connector.entries.push({ name, p })
+      const size = e.has('FONTID') ? fontSize(e) : fontSize(r)
+      if (es <= 1)
+        text({ x: p.x + (es === 1 ? -3 : 3), y: p.y }, name, size, C.pinName, 'sheet', -1, 0, es === 1 ? 5 : 3)
+      else text({ x: p.x, y: p.y + (es === 2 ? -3 : 3) }, name, size, C.pinName, 'sheet', -1, 1, es === 2 ? 5 : 3)
+    }
+    connectors.push(connector)
+  })
+
+  // Harness lines join where one meets another; connectors, ports and sheet entries join the lines they touch or the
+  // harness end they share.
+  const harnesses: SchHarness[] = []
+  {
+    const parent: number[] = []
+    const add = () => parent.push(parent.length) - 1
+    const find = (a: number): number => {
+      while (parent[a] !== a) a = parent[a] = parent[parent[a]]
+      return a
+    }
+    const join = (a: number, b: number) => {
+      parent[find(b)] = find(a)
+    }
+    const lineNodes = harnessLines.map(() => add())
+    const ends = new Map<string, number>()
+    const touch = (p: Point, node: number) => {
+      harnessLines.forEach((pts, i) => onPolyline(p, pts) && join(lineNodes[i], node))
+      const k = endKey(p)
+      const other = ends.get(k)
+      if (other === undefined) ends.set(k, node)
+      else join(other, node)
+    }
+    harnessLines.forEach((pts, i) => {
+      for (const p of [pts[0], pts[pts.length - 1]]) touch(p, lineNodes[i])
+    })
+    const members: {
+      node: number
+      points: Point[]
+      connector?: (typeof connectors)[number]
+      port?: (typeof harnessPorts)[number]
+      entry?: (typeof harnessLinks)[number]
+    }[] = [
+      ...connectors.map((c) => ({ node: add(), points: [c.primary], connector: c })),
+      ...harnessPorts.map((p) => ({ node: add(), points: p.ends, port: p })),
+      ...harnessLinks.map((e) => ({ node: add(), points: [e.p], entry: e })),
+    ]
+    for (const m of members) for (const p of m.points) touch(p, m.node)
+    const labelled = netLabelsAt
+      .map((l) => ({ name: l.name, node: harnessLines.findIndex((pts) => onPolyline(l.p, pts)) }))
+      .filter((l) => l.node >= 0)
+    const groups = new Map<number, SchHarness>()
+    const groupOf = (node: number) => {
+      const root = find(node)
+      let g = groups.get(root)
+      if (!g) groups.set(root, (g = { types: [], entries: [], ports: [], links: [], labels: [] }))
+      return g
+    }
+    for (const m of members) {
+      const g = groupOf(m.node)
+      const type = m.connector?.type ?? m.port?.type ?? m.entry?.type
+      if (type && !g.types.includes(type)) g.types.push(type)
+      if (m.connector) for (const e of m.connector.entries) g.entries.push({ name: e.name, x: px(e.p.x), y: py(e.p.y) })
+      if (m.port) g.ports.push(m.port.name)
+      if (m.entry) g.links.push({ link: m.entry.link, name: m.entry.name })
+    }
+    for (const l of labelled) groupOf(lineNodes[l.node]).labels.push(l.name)
+    harnesses.push(...groups.values())
   }
 
   // The drawing frame Altium puts around a sheet with its border on.
@@ -834,9 +1001,10 @@ export function readSchDoc(
     }
     componentList.push(entry)
     const symbol = symbols[symbolOf.get(index)!]
-    symbol.ref = entry.designator + suffix
+    // The part's designator, as the board names it; the unit's letter shows in its properties.
+    symbol.ref = entry.designator
     symbol.value = parameters.Value ?? parameters.Comment ?? (entry.libReference || undefined)
-    const props: [string, string][] = [['Reference', symbol.ref]]
+    const props: [string, string][] = [['Reference', entry.designator + suffix]]
     if (symbol.value) props.push(['Value', symbol.value])
     if (entry.footprint) props.push(['Footprint', entry.footprint])
     if (entry.libReference) props.push(['Library reference', entry.libReference])
@@ -874,6 +1042,7 @@ export function readSchDoc(
       ...(labels.length ? { labels } : {}),
     },
     links,
+    harnesses,
     components: componentList,
     notes,
   }

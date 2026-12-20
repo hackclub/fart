@@ -472,7 +472,7 @@ export function altiumBoard(model: PcbModel, title: string, parameters: Record<s
     if (c.footprint === 'IMPORTED_IMAGE') continue
     partOf.set(c.index, parts.length)
     parts.push({
-      ref: c.designator,
+      ref: c.physical ?? c.designator,
       value: c.comment || undefined,
       footprint: c.footprint || undefined,
       side: c.layer === 'BOTTOM' ? 'bottom' : 'top',
@@ -819,24 +819,204 @@ function boardBounds(items: Item[], holes: Hole[], edgeLayer: number): Bounds {
   return area(edge) < area(content) * 4 ? edge : content
 }
 
-// One sheet per SchDoc in the order given, with sheet symbols linked to the sheets whose files they name.
-// The project's net identifier scope, as Altium saves it: 0 automatic, 1 flat, 2 hierarchical, 3 global, 4 strict
-// hierarchical.
-export function altiumSchematic(documents: { name: string; doc: SchDocument }[], title: string, scope = 0): Schematic {
+// A bus name such as D[0..7], as the nets it carries.
+function busMembers(name: string) {
+  const m = /^(.*?)\[(\d+)\.\.(\d+)\]$/.exec(name.trim())
+  if (!m || Math.abs(Number(m[2]) - Number(m[3])) > 1024) return null
+  const [a, b] = [Number(m[2]), Number(m[3])]
+  const out: string[] = []
+  for (let i = a; ; i += a <= b ? 1 : -1) {
+    out.push(`${m[1]}${i}`)
+    if (i === b) return out
+  }
+}
+
+const REPEAT_SHEET = /^repeat\(\s*([^,()]+?)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/i
+const REPEAT_ENTRY = /^repeat\(\s*([^,()]+?)\s*\)$/i
+const alpha = (n: number): string =>
+  (n > 26 ? alpha(Math.floor((n - 1) / 26)) : '') + String.fromCharCode(65 + ((n - 1) % 26))
+
+export interface AltiumProject {
+  // The net identifier scope, as Altium saves it: 0 automatic, 1 flat, 2 hierarchical, 3 global, 4 strict
+  // hierarchical.
+  scope?: number
+  // How a part in a repeated sheet is named in each channel, such as $Component_$RoomName.
+  channelFormat?: string
+}
+
+// One sheet per SchDoc in the order given, with sheet symbols linked to the sheets whose files they name, and a copy of
+// a sheet for each channel of a sheet symbol that repeats it.
+export function altiumSchematic(
+  documents: { name: string; doc: SchDocument }[],
+  title: string,
+  project: AltiumProject = {},
+): Schematic {
   const key = (name: string) => name.replace(/\\/g, '/').split('/').pop()!.toLowerCase()
   const byFile = new Map<string, number>()
   documents.forEach((d, i) => {
     if (!byFile.has(key(d.name))) byFile.set(key(d.name), i)
   })
-  const sheets: Sheet[] = documents.map(({ name, doc }) => ({ ...doc.sheet, path: name, file: name, links: [] }))
-  documents.forEach(({ doc }, i) => {
-    for (const link of doc.links) {
-      const target = byFile.get(key(link.file))
-      if (target === undefined || target === i) continue
-      sheets[i].links.push({ bbox: link.bbox, sheet: target, name: link.name, pins: link.pins })
-      if (sheets[target].parent < 0) sheets[target].parent = i
+  const sheets: Sheet[] = documents.map(({ name, doc }) => ({
+    ...doc.sheet,
+    labels: (doc.sheet.labels ?? []).map((l) => ({ ...l })),
+    path: name,
+    file: name,
+    links: [],
+  }))
+  const labelsOf = (i: number) => (sheets[i].labels ??= [])
+
+  // Points off the sheet where names that meet by name rather than by wire are joined: a bus's member nets, and a
+  // harness's signals.
+  const offSheet = new Map<string, [number, number]>()
+  const pointFor = (sheet: number, name: string) => {
+    const k = `${sheet}|${name}`
+    let p = offSheet.get(k)
+    if (!p) offSheet.set(k, (p = [-1e6 - offSheet.size * 10, -1e6]))
+    return p
+  }
+  // A bus member meets the net labels of its name on the sheet.
+  const member = (sheet: number, name: string) => {
+    const k = `bus:${name.toLowerCase()}`
+    const fresh = !offSheet.has(`${sheet}|${k}`)
+    const [x, y] = pointFor(sheet, k)
+    if (fresh) labelsOf(sheet).push({ name, x, y, scope: 'local' })
+    return { x, y }
+  }
+  sheets.forEach((sheet, s) => {
+    const old = sheet.labels ?? []
+    sheet.labels = []
+    for (const l of old) {
+      const members = l.scope === 'hier' ? busMembers(l.name) : null
+      if (!members) sheet.labels.push(l)
+      else for (const m of members) sheet.labels.push({ name: m, ...member(s, m), scope: 'hier' })
     }
   })
+
+  // A harness's signals are its connectors' entries, or those of its harness type's connectors elsewhere. Each meets
+  // the wire at its entry, and is carried as Port.Entry through the harness's ports and sheet entries.
+  const typeEntries = new Map<string, string[]>()
+  for (const { doc } of documents)
+    for (const h of doc.harnesses)
+      for (const t of h.types) {
+        const list = typeEntries.get(t.toLowerCase()) ?? []
+        for (const e of h.entries) if (!list.includes(e.name)) list.push(e.name)
+        typeEntries.set(t.toLowerCase(), list)
+      }
+  const linkPins = documents.map(({ doc }) => doc.links.map((l) => [...l.pins]))
+  documents.forEach(({ doc }, i) =>
+    doc.harnesses.forEach((h, g) => {
+      const names = new Set([
+        ...h.entries.map((e) => e.name),
+        ...h.types.flatMap((t) => typeEntries.get(t.toLowerCase()) ?? []),
+      ])
+      for (const name of names) {
+        const own = h.entries.filter((e) => e.name === name)
+        const [x, y] = own[0] ? [own[0].x, own[0].y] : pointFor(i, `harness:${g}:${name}`)
+        for (const e of own.slice(1)) (sheets[i].ties ??= []).push([x, y, e.x, e.y])
+        for (const port of h.ports) labelsOf(i).push({ name: `${port}.${name}`, x, y, scope: 'hier' })
+        for (const label of h.labels) labelsOf(i).push({ name: `${label}.${name}`, x, y, scope: 'local' })
+        for (const l of h.links) linkPins[i][l.link]?.push({ name: `${l.name}.${name}`, x, y })
+      }
+    }),
+  )
+
+  // Sheet entries named for a bus carry its members; in a channel of a repeated sheet, Repeat(X) carries the
+  // channel's member of the bus X on the sheet above.
+  const busOf = (sheet: number, base: string) => {
+    for (const l of sheets[sheet].labels ?? []) {
+      const m = /^(.*?)\[/.exec(l.name)
+      if (m && m[1].toLowerCase() === base.toLowerCase()) return busMembers(l.name)
+    }
+    return null
+  }
+  const expandPins = (sheet: number, pins: { name: string; x: number; y: number }[], channel?: [number, number]) =>
+    pins.flatMap((pin) => {
+      const repeat = REPEAT_ENTRY.exec(pin.name)
+      if (repeat && channel) {
+        const name = busOf(sheet, repeat[1])?.[channel[1]] ?? `${repeat[1]}${channel[0]}`
+        return [{ name: repeat[1], ...member(sheet, name) }]
+      }
+      if (repeat) return [{ ...pin, name: repeat[1] }]
+      const members = busMembers(pin.name)
+      return members ? members.map((m) => ({ name: m, ...member(sheet, m) })) : [pin]
+    })
+
+  const repeats: { parent: number; link: number; target: number; prefix: string; first: number; last: number }[] = []
+  documents.forEach(({ doc }, i) => {
+    doc.links.forEach((link, j) => {
+      const target = byFile.get(key(link.file))
+      if (target === undefined || target === i) return
+      const repeat = REPEAT_SHEET.exec(link.name)
+      if (repeat) {
+        repeats.push({
+          parent: i,
+          link: j,
+          target,
+          prefix: repeat[1],
+          first: Number(repeat[2]),
+          last: Number(repeat[3]),
+        })
+        return
+      }
+      sheets[i].links.push({ bbox: link.bbox, sheet: target, name: link.name, pins: expandPins(i, linkPins[i][j]) })
+      if (sheets[target].parent < 0) sheets[target].parent = i
+    })
+  })
+
+  const format = project.channelFormat || '$Component_$RoomName'
+  const channelName = (name: string, prefix: string, index: number) =>
+    format.replace(/\$([A-Za-z]+)/g, (token, t: string) => {
+      switch (t.toLowerCase()) {
+        case 'component':
+          return name
+        case 'componentprefix':
+          return /^\D*/.exec(name)![0]
+        case 'componentindex':
+          return name.replace(/^\D*/, '')
+        case 'channelindex':
+          return String(index)
+        case 'channelalpha':
+          return alpha(index)
+        case 'channelprefix':
+          return prefix
+        case 'roomname':
+          return `${prefix}${index}`
+        default:
+          return token
+      }
+    })
+  for (const r of repeats) {
+    if (Math.abs(r.last - r.first) > 256) continue
+    const base = structuredClone(sheets[r.target])
+    const link = documents[r.parent].doc.links[r.link]
+    for (let index = r.first, n = 0; ; index += r.first <= r.last ? 1 : -1, n++) {
+      const room = `${r.prefix}${index}`
+      let target = r.target
+      if (n > 0) {
+        target = sheets.push({ ...structuredClone(base), path: `${base.path}#${room}` }) - 1
+        sheets[target].parent = r.parent
+      } else if (sheets[target].parent < 0) sheets[target].parent = r.parent
+      const sheet = sheets[target]
+      sheet.name = room
+      for (const symbol of sheet.symbols) {
+        if (!symbol.ref) continue
+        const ref = channelName(symbol.ref, r.prefix, index)
+        symbol.ref = ref
+        symbol.props = symbol.props?.map(([k, v]) =>
+          k === 'Reference' ? [k, channelName(v, r.prefix, index)] : [k, v],
+        )
+      }
+      for (const l of sheet.labels ?? []) if (l.scope === 'local') l.name = channelName(l.name, r.prefix, index)
+      sheets[r.parent].links.push({
+        bbox: link.bbox,
+        sheet: target,
+        name: room,
+        pins: expandPins(r.parent, linkPins[r.parent][r.link], [index, n]),
+      })
+      if (index === r.last) break
+    }
+  }
+
   // A sheet can't be its own ancestor.
   sheets.forEach((sheet, i) => {
     const seen = new Set<number>([i])
@@ -850,6 +1030,7 @@ export function altiumSchematic(documents: { name: string; doc: SchDocument }[],
   })
   // Automatic scope: with sheet entries the design is hierarchical (net labels stay on their sheet, ports meet their
   // entries); with ports but no entries it is flat (ports join every sheet); with neither, net labels do too.
+  const scope = project.scope ?? 0
   const entries = sheets.some((s) => s.links.some((l) => l.pins?.length))
   const ports = sheets.some((s) => s.labels?.some((l) => l.scope === 'hier'))
   const mode = scope >= 1 && scope <= 4 ? scope : entries ? 2 : ports ? 1 : 3
@@ -862,8 +1043,6 @@ export function altiumSchematic(documents: { name: string; doc: SchDocument }[],
   return { title, sheets, nets: [], notes: [...new Set(notes)], netNamesIgnoreCase: true }
 }
 
-// Files are a board and the schematics in project order. With a project file among them every schematic is a sheet;
-// without one the first schematic is the top sheet and only the sheets it places, and theirs, are kept.
 // A project's parameters, which special strings such as .Project or =Title show.
 function projectParameters(text: string) {
   const out: Record<string, string> = {}
@@ -883,7 +1062,10 @@ export function readAltium(files: { name: string; bytes: ArrayBuffer }[], title:
   const project = files.find((f) => /\.prjpcb$/i.test(f.name))
   const projectText = project ? new TextDecoder().decode(project.bytes) : ''
   const parameters = project ? projectParameters(projectText) : {}
-  const scope = Number(/^HierarchyMode=(\d+)/m.exec(projectText)?.[1] ?? 0)
+  const settings: AltiumProject = {
+    scope: Number(/^HierarchyMode=(\d+)/m.exec(projectText)?.[1] ?? 0),
+    channelFormat: /^ChannelDesignatorFormatString=(.*)$/m.exec(projectText)?.[1]?.trim(),
+  }
   const board = pcb ? altiumBoard(readPcbDoc(new Uint8Array(pcb.bytes)), title || pcb.name, parameters) : null
   let documents = sch.map((f) => ({ name: f.name, doc: readSchDoc(new Uint8Array(f.bytes), f.name, parameters) }))
   if (!project && documents.length > 1) {
@@ -892,6 +1074,6 @@ export function readAltium(files: { name: string; bytes: ArrayBuffer }[], title:
     for (const i of keep) for (const link of all.sheets[i].links) keep.add(link.sheet)
     documents = documents.filter((_, i) => keep.has(i))
   }
-  const schematic = documents.length ? altiumSchematic(documents, title, scope) : null
+  const schematic = documents.length ? altiumSchematic(documents, title, settings) : null
   return { board, schematic }
 }

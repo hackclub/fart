@@ -150,6 +150,8 @@ export interface Sheet {
   pins: SchPin[]
   links: SheetLink[]
   labels?: SheetLabel[]
+  // Pairs of points joined as if by a wire that isn't drawn, as x1, y1, x2, y2.
+  ties?: [number, number, number, number][]
   // Sheet names from the root down, for naming nets of local labels as KiCad does.
   namePath?: string[]
   bounds: Bounds
