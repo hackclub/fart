@@ -489,7 +489,7 @@ export default function BoardPane({
           <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1.5)} aria-label="Zoom in">
             +
           </button>
-          <button type="button" className="hurt-pcb__chip" onClick={stage.fit} title="Fit the board">
+          <button type="button" className="hurt-pcb__chip" onClick={() => stage.fit(true)} title="Fit the board">
             Fit
           </button>
         </div>

@@ -181,6 +181,11 @@ class Surface {
     this.ctx.drawImage(image, 0, 0)
   }
 
+  keptScale(view: View) {
+    const kept = this.#keptView
+    return kept && kept.flipped === view.flipped ? view.zoom / kept.zoom : null
+  }
+
   drawKept(view: View, background: string) {
     const kept = this.#keptView
     if (!kept || kept.flipped !== view.flipped) return false

@@ -303,7 +303,7 @@ export default function SheetPane({
           <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1.5)} aria-label="Zoom in">
             +
           </button>
-          <button type="button" className="hurt-pcb__chip" onClick={stage.fit} title="Fit the sheet">
+          <button type="button" className="hurt-pcb__chip" onClick={() => stage.fit(true)} title="Fit the sheet">
             Fit
           </button>
         </div>
