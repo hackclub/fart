@@ -212,15 +212,15 @@ export default function SheetPane({
         <div className="hurt-pcb__tabs" role="tablist">
           {schematic.sheets.length > 1 && (
             <button type="button" role="tab" aria-selected={side === 'sheets'} onClick={() => setSide('sheets')}>
-              Sheets {schematic.sheets.length}
+              Sheets <span>{schematic.sheets.length}</span>
             </button>
           )}
           <button type="button" role="tab" aria-selected={side === 'symbols'} onClick={() => setSide('symbols')}>
-            Symbols {symbolRows.length}
+            Symbols <span>{symbolRows.length}</span>
           </button>
           {netRows.length > 0 && (
             <button type="button" role="tab" aria-selected={side === 'nets'} onClick={() => setSide('nets')}>
-              Nets {netRows.length}
+              Nets <span>{netRows.length}</span>
             </button>
           )}
         </div>

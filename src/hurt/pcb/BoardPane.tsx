@@ -366,7 +366,14 @@ export default function BoardPane({
                   setFilter('')
                 }}
               >
-                {tab === 'layers' ? 'Layers' : tab === 'parts' ? `Parts ${partRows.length}` : `Nets ${netRows.length}`}
+                {tab === 'layers' ? (
+                  'Layers'
+                ) : (
+                  <>
+                    {tab === 'parts' ? 'Parts' : 'Nets'}{' '}
+                    <span>{tab === 'parts' ? partRows.length : netRows.length}</span>
+                  </>
+                )}
               </button>
             ),
           )}
