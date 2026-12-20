@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { compileBoard, compileHoles, compileItems, type CompiledBoard } from './compile'
 import type { Connectivity } from './connect'
 import { connectivity } from './load'
@@ -96,6 +96,7 @@ export default function BoardPane({
   focus,
   selectedParts,
   onPickPart,
+  views,
 }: {
   board: Board
   controls: BoardControls
@@ -105,6 +106,8 @@ export default function BoardPane({
   selectedParts?: number[] | null
   // Called with the part of whatever is clicked on the board, or null.
   onPickPart?: (part: number | null) => void
+  // The Board, 3D and Schematic switch, shown at the top of the sidebar.
+  views?: ReactNode
 }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [surface, setSurface] = useState<BoardCanvas | null>(null)
@@ -355,6 +358,7 @@ export default function BoardPane({
       <aside className="hurt-pcb__side" aria-label="Board">
         {/* Top and Bottom show a side's layers as seen from that side. */}
         <div className="hurt-pcb__view">
+          {views}
           <div className="hurt-pcb__row">
             <div className="hurt-pcb__seg" role="group" aria-label="Side">
               <button

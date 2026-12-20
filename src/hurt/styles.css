@@ -713,6 +713,7 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-pcb__row { display: flex; gap: 0.4rem; }
 .hurt-pcb__seg { flex: 1 1 0; display: flex; border: var(--border-hair) solid var(--hurt-line); }
 .hurt-pcb__seg button, .hurt-pcb__btn { flex: 1 1 0; font: inherit; font-family: var(--font-mono); font-size: 0.75rem; padding: 0.3rem 0.6rem; border: 0; background: transparent; color: var(--color-grey-3); cursor: pointer; }
+.hurt-pcb__seg.is-views button { flex: 1 1 auto; padding-inline: 0.4rem; }
 .hurt-pcb__btn { flex: none; border: var(--border-hair) solid var(--hurt-line); color: var(--color-bone); }
 .hurt-pcb__seg button:hover, .hurt-pcb__btn:hover { background: var(--panel-wash); color: var(--color-bone); }
 .hurt-pcb__seg button[aria-pressed='true'], .hurt-pcb__btn[aria-pressed='true'] { background: var(--color-bone); color: var(--color-onwhite); border-color: var(--color-bone); }

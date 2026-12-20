@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { compileSheet } from './compile'
 import { emptyBounds, hasArea, shapeBounds, type Bounds, type Marker, type Schematic } from './model'
 import type { FocusPoint } from './BoardPane'
@@ -43,6 +43,7 @@ export default function SheetPane({
   markers = NO_MARKERS,
   focus,
   measuring = false,
+  views,
 }: {
   schematic: Schematic
   sheet: number
@@ -50,6 +51,7 @@ export default function SheetPane({
   markers?: Marker[]
   focus?: FocusPoint | null
   measuring?: boolean
+  views?: ReactNode
 }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const current = schematic.sheets[sheet]
@@ -209,6 +211,7 @@ export default function SheetPane({
   return (
     <div className="hurt-pcb__body">
       <aside className="hurt-pcb__side" aria-label="Schematic">
+        {views && <div className="hurt-pcb__view">{views}</div>}
         <div className="hurt-pcb__tabs" role="tablist">
           {schematic.sheets.length > 1 && (
             <button type="button" role="tab" aria-selected={side === 'sheets'} onClick={() => setSide('sheets')}>

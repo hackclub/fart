@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
@@ -11,7 +11,7 @@ type Preset = 'angle' | 'top' | 'bottom'
 
 const BACKGROUND = '#001023'
 
-export default function Board3D({ board }: { board: Board }) {
+export default function Board3D({ board, views }: { board: Board; views?: ReactNode }) {
   const mount = useRef<HTMLDivElement>(null)
   const [mask, setMask] = useState(0)
   const [finish, setFinish] = useState(0)
@@ -158,6 +158,11 @@ export default function Board3D({ board }: { board: Board }) {
 
   return (
     <div className="hurt-pcb__body">
+      {views && (
+        <aside className="hurt-pcb__side" aria-label="View">
+          <div className="hurt-pcb__view">{views}</div>
+        </aside>
+      )}
       <div className="hurt-pcb__stage" ref={mount}>
         {failed && (
           <div className="hurt-state">

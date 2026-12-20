@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
-import { TextToggle, ToolButton, ToolDivider, Toolbar } from '../ui/parts'
+import { ToolButton, Toolbar } from '../ui/parts'
 import type { Design, Marker } from './model'
 import BoardPane, { type FocusPoint } from './BoardPane'
 import SheetPane from './SheetPane'
@@ -101,6 +101,21 @@ export default function PcbViewer({
           ? 'board'
           : 'schematic'
   const notes = [...(design.board?.notes ?? []), ...(design.schematic?.notes ?? [])]
+  const views = hasBoard && (
+    <div className="hurt-pcb__seg is-views" role="group" aria-label="View">
+      <button type="button" aria-pressed={showing === 'board'} onClick={() => setTab('board')}>
+        Board
+      </button>
+      <button type="button" aria-pressed={showing === '3d'} onClick={() => setTab('3d')}>
+        3D
+      </button>
+      {hasSchematic && (
+        <button type="button" aria-pressed={showing === 'schematic'} onClick={() => setTab('schematic')}>
+          Schematic
+        </button>
+      )}
+    </div>
+  )
 
   return (
     <div className="hurt-pcb">
@@ -108,22 +123,6 @@ export default function PcbViewer({
         title={title}
         meta={[meta, showing === 'schematic' ? sheetMeta(design) : boardMeta(design)].filter(Boolean).join(' · ')}
       >
-        {hasBoard && (
-          <>
-            {hasSchematic && (
-              <TextToggle active={showing === 'schematic'} onClick={() => setTab('schematic')}>
-                Schematic
-              </TextToggle>
-            )}
-            <TextToggle active={showing === 'board'} onClick={() => setTab('board')}>
-              Board
-            </TextToggle>
-            <TextToggle active={showing === '3d'} onClick={() => setTab('3d')}>
-              3D
-            </TextToggle>
-            <ToolDivider />
-          </>
-        )}
         {showing !== '3d' && (
           <ToolButton icon="ruler" label="Measure" active={measuring} onClick={() => setMeasuring(!measuring)} />
         )}
@@ -139,7 +138,7 @@ export default function PcbViewer({
       <div className="hurt-pcb__main">
         {showing === '3d' && design.board ? (
           <Suspense fallback={<Loading message="Loading the 3D view" />}>
-            <Board3D board={design.board} />
+            <Board3D board={design.board} views={views} />
           </Suspense>
         ) : showing === 'board' && design.board ? (
           <BoardPane
@@ -149,6 +148,7 @@ export default function PcbViewer({
             focus={focus?.page === 'board' ? point : null}
             selectedParts={selectedParts}
             onPickPart={onPickPart}
+            views={views}
           />
         ) : design.schematic ? (
           <SheetPane
@@ -163,6 +163,7 @@ export default function PcbViewer({
             }
             focus={focus && focus.page !== 'board' ? point : null}
             measuring={measuring}
+            views={views}
           />
         ) : (
           <div className="hurt-state">
