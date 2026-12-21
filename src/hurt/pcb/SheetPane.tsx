@@ -219,7 +219,12 @@ export default function SheetPane({
   return (
     <div className="hurt-pcb__body">
       <aside className="hurt-pcb__side" aria-label="Schematic">
-        {views && <div className="hurt-pcb__view">{views}</div>}
+        <div className="hurt-pcb__view">
+          {views}
+          <button type="button" className="hurt-pcb__btn" onClick={() => stage.fit(true)}>
+            Fit sheet
+          </button>
+        </div>
         <div className="hurt-pcb__tabs" role="tablist">
           {schematic.sheets.length > 1 && (
             <button type="button" role="tab" aria-selected={side === 'sheets'} onClick={() => setSide('sheets')}>
@@ -302,22 +307,13 @@ export default function SheetPane({
       </aside>
       <div className="hurt-pcb__stage">
         <canvas ref={canvas} className="hurt-pcb__canvas" />
-        <div className="hurt-pcb__corner">
-          {current.parent >= 0 && (
+        {current.parent >= 0 && (
+          <div className="hurt-pcb__corner">
             <button type="button" className="hurt-pcb__chip" onClick={() => onSheet(current.parent)}>
               Up to {schematic.sheets[current.parent].name}
             </button>
-          )}
-          <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1 / 1.5)} aria-label="Zoom out">
-            −
-          </button>
-          <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1.5)} aria-label="Zoom in">
-            +
-          </button>
-          <button type="button" className="hurt-pcb__chip" onClick={() => stage.fit(true)} title="Fit the sheet">
-            Fit
-          </button>
-        </div>
+          </div>
+        )}
         {measuring && (
           <div className="hurt-pcb__readout">
             <MeasureReadout points={points} pxPerMm={1} subject="sheet" />

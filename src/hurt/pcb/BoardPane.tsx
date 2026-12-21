@@ -554,17 +554,6 @@ export default function BoardPane({
       <div className={flipped ? 'hurt-pcb__stage is-flipped' : 'hurt-pcb__stage'}>
         <canvas ref={canvas} className="hurt-pcb__canvas" />
         {flipped && <p className="hurt-pcb__flipped">Seen from below, mirrored</p>}
-        <div className="hurt-pcb__corner">
-          <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1 / 1.5)} aria-label="Zoom out">
-            −
-          </button>
-          <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1.5)} aria-label="Zoom in">
-            +
-          </button>
-          <button type="button" className="hurt-pcb__chip" onClick={() => stage.fit(true)} title="Fit the board">
-            Fit
-          </button>
-        </div>
         {controls.measuring && (
           <div className="hurt-pcb__readout">
             <MeasureReadout points={points} pxPerMm={1} subject="board" />
