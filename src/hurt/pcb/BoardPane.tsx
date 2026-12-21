@@ -401,34 +401,22 @@ export default function BoardPane({
         <div className="hurt-pcb__view">
           {views}
           <div className="hurt-pcb__row">
-            <div className="hurt-pcb__seg" role="group" aria-label="Side">
-              <button
-                type="button"
-                aria-pressed={face === 'top'}
-                onClick={() => only((i) => sideLayer(board.layers[i], 'top'))}
-              >
-                Top
-              </button>
-              <button
-                type="button"
-                aria-pressed={face === 'bottom'}
-                onClick={() => only((i) => sideLayer(board.layers[i], 'bottom'))}
-              >
-                Bottom
-              </button>
-            </div>
+            {/* Flipping also turns a side's own layers over to the other side's, unless other layers were chosen. */}
+            <button
+              type="button"
+              className={flipped ? 'hurt-pcb__btn is-grow is-flipped' : 'hurt-pcb__btn is-grow'}
+              aria-pressed={flipped}
+              onClick={() => {
+                if (face) only((i) => sideLayer(board.layers[i], flipped ? 'top' : 'bottom'))
+                setFlipped(!flipped)
+              }}
+            >
+              {flipped ? 'Board flipped' : 'Flip board view'}
+            </button>
             <button type="button" className="hurt-pcb__btn" onClick={() => stage.fit(true)} title="Fit the board">
               Fit
             </button>
           </div>
-          <button
-            type="button"
-            className={flipped ? 'hurt-pcb__btn is-flipped' : 'hurt-pcb__btn'}
-            aria-pressed={flipped}
-            onClick={() => setFlipped(!flipped)}
-          >
-            {flipped ? 'Board flipped' : 'Flip board view'}
-          </button>
           <div className="hurt-pcb__row">
             {allLabels.length > 0 && (
               <button
