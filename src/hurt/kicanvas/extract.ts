@@ -488,6 +488,8 @@ function readSheet(
 ): { sheet: Sheet; children: { path: string; link: SheetLink }[] } {
     sch.update_hierarchical_data(sheetPath || undefined);
     const gfx = new Recorder();
+    // As KiCanvas's own viewer does: a stroke width of 0 means KiCad's default line width.
+    gfx.state.stroke_width = schematic_items.DefaultValues.line_width;
     const layerSet = new SchematicLayerSet(theme.schematic);
     const painter = new TaggingSchematicPainter(gfx, layerSet, theme.schematic);
     const shapes: SchShape[] = [];

@@ -63,7 +63,11 @@ export abstract class SchematicItemPainter extends ItemPainter {
                 ? this.theme.component_outline
                 : this.theme.note;
 
-        const color = this.dim_if_needed(item.stroke?.color ?? default_stroke);
+        // KiCad writes (color 0 0 0 0) for "the default colour".
+        const own = item.stroke?.color;
+        const color = this.dim_if_needed(
+            own && !own.is_transparent_black ? own : default_stroke,
+        );
 
         return { width, color };
     }
