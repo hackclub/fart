@@ -300,6 +300,11 @@ export default function BoardPane({
     if (focus && surface) stage.zoomTo({ minX: focus.x - 2, minY: focus.y - 2, maxX: focus.x + 2, maxY: focus.y + 2 })
   }, [stage, focus, surface])
   useEffect(() => stage.setFlipped(flipped), [stage, flipped])
+  // Which side's set of layers is showing, if it is exactly one.
+  const face = useMemo(() => {
+    const is = (side: 'top' | 'bottom') => board.layers.every((l, i) => visible[i] === sideLayer(l, side))
+    return is('top') ? 'top' : is('bottom') ? 'bottom' : null
+  }, [board, visible])
   useEffect(() => setPicked(null), [board])
 
   const order = useMemo(() => listOrder(board.layers), [board])
@@ -393,28 +398,21 @@ export default function BoardPane({
   return (
     <div className="hurt-pcb__body">
       <aside className="hurt-pcb__side" aria-label="Board">
-        {/* Top and Bottom show a side's layers as seen from that side. */}
         <div className="hurt-pcb__view">
           {views}
           <div className="hurt-pcb__row">
             <div className="hurt-pcb__seg" role="group" aria-label="Side">
               <button
                 type="button"
-                aria-pressed={!flipped}
-                onClick={() => {
-                  setFlipped(false)
-                  only((i) => sideLayer(board.layers[i], 'top'))
-                }}
+                aria-pressed={face === 'top'}
+                onClick={() => only((i) => sideLayer(board.layers[i], 'top'))}
               >
                 Top
               </button>
               <button
                 type="button"
-                aria-pressed={flipped}
-                onClick={() => {
-                  setFlipped(true)
-                  only((i) => sideLayer(board.layers[i], 'bottom'))
-                }}
+                aria-pressed={face === 'bottom'}
+                onClick={() => only((i) => sideLayer(board.layers[i], 'bottom'))}
               >
                 Bottom
               </button>
@@ -423,6 +421,14 @@ export default function BoardPane({
               Fit
             </button>
           </div>
+          <button
+            type="button"
+            className={flipped ? 'hurt-pcb__btn is-flipped' : 'hurt-pcb__btn'}
+            aria-pressed={flipped}
+            onClick={() => setFlipped(!flipped)}
+          >
+            {flipped ? 'Board flipped' : 'Flip board view'}
+          </button>
           <div className="hurt-pcb__row">
             {allLabels.length > 0 && (
               <button
@@ -557,8 +563,9 @@ export default function BoardPane({
           </>
         )}
       </aside>
-      <div className="hurt-pcb__stage">
+      <div className={flipped ? 'hurt-pcb__stage is-flipped' : 'hurt-pcb__stage'}>
         <canvas ref={canvas} className="hurt-pcb__canvas" />
+        {flipped && <p className="hurt-pcb__flipped">Seen from below, mirrored</p>}
         <div className="hurt-pcb__corner">
           <button type="button" className="hurt-pcb__chip" onClick={() => stage.zoomBy(1 / 1.5)} aria-label="Zoom out">
             −
