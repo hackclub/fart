@@ -1,6 +1,17 @@
 import type { Board, Bounds, Marker } from './model'
 import type { CompiledBoard, CompiledHoles, CompiledLayer, SheetChunk } from './compile'
-import { BOARD_BACKGROUND, brighten, drawOrder, HOLE_COLORS, layerColor, SCHEMATIC_BACKGROUND } from './palette'
+import {
+  BOARD_BACKGROUND,
+  drawOrder,
+  HIGHLIGHT,
+  HOLE_COLORS,
+  layerColor,
+  OUTLINE_WIDTH,
+  SCHEMATIC_BACKGROUND,
+  SCHEMATIC_SELECTED,
+  SCHEMATIC_SURROUND,
+  SCHEMATIC_TINT,
+} from './palette'
 
 // zoom is CSS pixels per millimetre; a point (x, y) lands at (panX + x * zoom, panY + y * zoom), mirrored across the
 // canvas when the board is seen from below.
@@ -204,10 +215,20 @@ class Surface {
   }
 }
 
+// A part's reference drawn over the board, centred on the part.
+export interface PartLabel {
+  text: string
+  x: number
+  y: number
+  // Text height in millimetres before it is held to a readable size on screen.
+  size: number
+}
+
 export interface BoardPaint {
   view: View
   visible: boolean[]
   holes: boolean
+  labels?: PartLabel[]
   // When something is selected: everything else is dimmed and these are drawn at full strength.
   selection: { layers: (CompiledLayer | null)[]; holes: CompiledHoles | null; outline: CompiledLayer | null } | null
   markers: Marker[]
@@ -225,7 +246,14 @@ export class BoardCanvas extends Surface {
     super(canvas)
   }
 
-  #drawLayer(ctx: CanvasRenderingContext2D, layer: CompiledLayer, color: string, world: Bounds, hairline: number) {
+  #drawLayer(
+    ctx: CanvasRenderingContext2D,
+    layer: CompiledLayer,
+    color: string,
+    world: Bounds,
+    hairline: number,
+    minWidth = 0,
+  ) {
     ctx.fillStyle = color
     ctx.strokeStyle = color
     ctx.lineCap = 'round'
@@ -235,24 +263,24 @@ export class BoardCanvas extends Surface {
       ctx.globalCompositeOperation = chunk.clear ? 'destination-out' : 'source-over'
       if (chunk.fill) ctx.fill(chunk.fill)
       for (const { w, path } of chunk.strokes) {
-        ctx.lineWidth = w
+        ctx.lineWidth = Math.max(w, minWidth)
         ctx.stroke(path)
       }
       if (chunk.hairlines) {
-        ctx.lineWidth = hairline
+        ctx.lineWidth = Math.max(hairline, minWidth)
         ctx.stroke(chunk.hairlines)
       }
     }
     ctx.globalCompositeOperation = 'source-over'
   }
 
-  #paintLayer(layer: CompiledLayer, color: string, alpha: number, view: View, world: Bounds) {
+  #paintLayer(layer: CompiledLayer, color: string, alpha: number, view: View, world: Bounds, minWidth = 0) {
     const ctx = this.ctx
     const hairline = 1 / (view.zoom * this.dpr)
     if (alpha >= 1 && !layer.hasClear) {
       this.place(ctx, view)
       ctx.globalAlpha = 1
-      this.#drawLayer(ctx, layer, color, world, hairline)
+      this.#drawLayer(ctx, layer, color, world, hairline, minWidth)
       return
     }
     const s = this.#scratch
@@ -264,13 +292,14 @@ export class BoardCanvas extends Surface {
     sc.setTransform(1, 0, 0, 1, 0, 0)
     sc.clearRect(0, 0, s.width, s.height)
     this.place(sc, view)
-    this.#drawLayer(sc, layer, color, world, hairline)
+    this.#drawLayer(sc, layer, color, world, hairline, minWidth)
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.globalAlpha = alpha
     ctx.drawImage(s, 0, 0)
     ctx.globalAlpha = 1
   }
 
+  // Holes are drawn as plain dark openings; a via's or pad's ring is its copper.
   #paintHoles(holes: CompiledHoles, view: View) {
     if (holes.count === 0) return
     const ctx = this.ctx
@@ -278,37 +307,40 @@ export class BoardCanvas extends Surface {
     ctx.globalAlpha = 1
     ctx.globalCompositeOperation = 'source-over'
     ctx.lineCap = 'round'
-    ctx.fillStyle = HOLE_COLORS.via
-    ctx.fill(holes.viaRings)
     ctx.fillStyle = HOLE_COLORS.hole
     ctx.strokeStyle = HOLE_COLORS.hole
     ctx.fill(holes.holes)
-    for (const { w, path } of holes.slots) {
+    for (const { w, path } of [...holes.slots, ...holes.slotWalls]) {
       ctx.lineWidth = w
-      ctx.stroke(path)
-    }
-    ctx.strokeStyle = HOLE_COLORS.plated
-    for (const { w, path } of holes.platedWalls) {
-      ctx.lineWidth = w
-      ctx.stroke(path)
-    }
-    ctx.strokeStyle = HOLE_COLORS.nonPlated
-    for (const { w, path } of holes.nonPlatedWalls) {
-      ctx.lineWidth = w
-      ctx.stroke(path)
-    }
-    for (const { w, path, plated } of holes.slotWalls) {
-      const wall = Math.max(0.03, Math.min(0.1, w * 0.1))
-      ctx.strokeStyle = plated ? HOLE_COLORS.plated : HOLE_COLORS.nonPlated
-      ctx.lineWidth = w
-      ctx.stroke(path)
-      ctx.strokeStyle = HOLE_COLORS.hole
-      ctx.lineWidth = w - wall * 2
       ctx.stroke(path)
     }
   }
 
-  render({ view, visible, holes, selection, markers, measure }: BoardPaint) {
+  // References in white with a dark edge, as large as the part allows but never past a readable size on screen.
+  #paintLabels(labels: PartLabel[], view: View, world: Bounds) {
+    const ctx = this.ctx
+    const d = this.dpr
+    ctx.setTransform(d, 0, 0, d, 0, 0)
+    ctx.globalAlpha = 1
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.lineJoin = 'round'
+    ctx.strokeStyle = 'rgba(17, 18, 19, 0.85)'
+    ctx.fillStyle = '#ffffff'
+    for (const label of labels) {
+      if (label.x < world.minX || label.x > world.maxX || label.y < world.minY || label.y > world.maxY) continue
+      const px = Math.min(label.size * view.zoom, 18)
+      if (px < 6) continue
+      const { x, y } = toScreen(view, this.width, label.x, label.y)
+      ctx.font = `700 ${px.toFixed(1)}px "JetBrains Mono", ui-monospace, monospace`
+      ctx.lineWidth = Math.max(2, px * 0.22)
+      ctx.strokeText(label.text, x, y)
+      ctx.fillText(label.text, x, y)
+    }
+  }
+
+  render({ view, visible, holes, labels, selection, markers, measure }: BoardPaint) {
     const ctx = this.ctx
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.globalAlpha = 1
@@ -317,20 +349,21 @@ export class BoardCanvas extends Surface {
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height)
     const world = this.visibleWorld(view)
     const order = drawOrder(this.board.layers, view.flipped)
-    const dim = selection ? 0.3 : 1
+    const dim = selection ? 0.35 : 1
+    const outline = (index: number) => (this.board.layers[index].kind === 'edge' ? OUTLINE_WIDTH : 0)
     for (const index of order) {
       if (!visible[index]) continue
       const layer = this.compiled.layers[index]
       if (!layer || layer.count === 0) continue
       const { color, alpha } = layerColor(this.board.layers[index])
-      this.#paintLayer(layer, color, alpha * dim, view, world)
+      this.#paintLayer(layer, color, alpha * dim, view, world, outline(index))
     }
     if (holes) this.#paintHoles(this.compiled.holes, view)
     if (selection) {
       for (const index of order) {
         const layer = selection.layers[index]
         if (!layer || !visible[index]) continue
-        this.#paintLayer(layer, brighten(layerColor(this.board.layers[index]).color), 1, view, world)
+        this.#paintLayer(layer, HIGHLIGHT, 1, view, world, outline(index))
       }
       if (selection.holes && holes) this.#paintHoles(selection.holes, view)
       if (selection.outline) {
@@ -341,8 +374,9 @@ export class BoardCanvas extends Surface {
         ctx.globalAlpha = 1
       }
     }
+    if (labels?.length) this.#paintLabels(labels, view, world)
     this.paintMarkers(markers, view, false)
-    this.paintMeasure(measure ?? [], view, '#ffd042')
+    this.paintMeasure(measure ?? [], view, '#ffcc00')
     this.painted = { ...view }
   }
 }
@@ -359,6 +393,10 @@ export class SheetCanvas extends Surface {
   constructor(
     canvas: HTMLCanvasElement,
     readonly chunks: SheetChunk[],
+    // The sheet of paper, drawn on a grey surround, when the format gives its size.
+    readonly paper: Bounds | null = null,
+    // Boxes of sheets placed on this one, tinted like pcbview.io.
+    readonly tints: Bounds[] = [],
   ) {
     super(canvas)
   }
@@ -392,19 +430,34 @@ export class SheetCanvas extends Surface {
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.globalAlpha = 1
     ctx.globalCompositeOperation = 'source-over'
-    ctx.fillStyle = SCHEMATIC_BACKGROUND
+    ctx.fillStyle = this.paper ? SCHEMATIC_SURROUND : SCHEMATIC_BACKGROUND
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height)
     const world = this.visibleWorld(view)
     this.place(ctx, view)
-    ctx.fillStyle = 'rgba(199, 235, 255, 0.8)'
+    if (this.paper) {
+      const p = this.paper
+      ctx.save()
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.12)'
+      ctx.shadowBlur = 6 * this.dpr
+      ctx.shadowOffsetY = 1 * this.dpr
+      ctx.fillStyle = SCHEMATIC_BACKGROUND
+      ctx.fillRect(p.minX, p.minY, p.maxX - p.minX, p.maxY - p.minY)
+      ctx.restore()
+    }
+    ctx.fillStyle = SCHEMATIC_TINT
+    for (const b of this.tints) ctx.fillRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY)
+    ctx.fillStyle = 'rgba(255, 90, 20, 0.1)'
     for (const b of boxes) ctx.fillRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY)
+    // A selection greys out the rest of the sheet, as pcbview.io does.
+    ctx.globalAlpha = highlight ? 0.5 : 1
     this.#draw(this.chunks, view, world)
-    ctx.strokeStyle = 'rgba(0, 120, 215, 0.9)'
+    ctx.globalAlpha = 1
+    ctx.strokeStyle = SCHEMATIC_SELECTED
     ctx.lineWidth = 1.5 / (view.zoom * this.dpr)
     for (const b of boxes) ctx.strokeRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY)
-    if (highlight) this.#draw(highlight, view, world, '#ff00ff')
+    if (highlight) this.#draw(highlight, view, world, SCHEMATIC_SELECTED)
     this.paintMarkers(markers, view, true)
-    this.paintMeasure(measure ?? [], view, '#d70000')
+    this.paintMeasure(measure ?? [], view, SCHEMATIC_SELECTED)
     this.painted = { ...view }
   }
 }

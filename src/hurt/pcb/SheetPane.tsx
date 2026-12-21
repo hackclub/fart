@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { compileSheet } from './compile'
 import { emptyBounds, hasArea, shapeBounds, type Bounds, type Marker, type Schematic } from './model'
 import type { FocusPoint } from './BoardPane'
-import { SCHEMATIC_BACKGROUND } from './palette'
+import { SCHEMATIC_BACKGROUND, SCHEMATIC_SURROUND } from './palette'
 import { pickSheet, pickSheetNet } from './pick'
 import { SheetCanvas } from './render'
 import { useStage } from './useStage'
@@ -72,7 +72,15 @@ export default function SheetPane({
 
   useEffect(() => {
     if (!canvas.current) return
-    setSurface(new SheetCanvas(canvas.current, chunks))
+    const paper = current.paper ? { minX: 0, minY: 0, maxX: current.paper.width, maxY: current.paper.height } : null
+    setSurface(
+      new SheetCanvas(
+        canvas.current,
+        chunks,
+        paper,
+        current.links.map((l) => l.bbox),
+      ),
+    )
     zoomTarget.current = pending.current
     if (pending.current !== null) {
       setSymbol(pending.current)
@@ -140,7 +148,7 @@ export default function SheetPane({
     surface,
     bounds,
     flipped: false,
-    background: SCHEMATIC_BACKGROUND,
+    background: current.paper ? SCHEMATIC_SURROUND : SCHEMATIC_BACKGROUND,
     draw: (view) =>
       surface?.render({ view, highlight, boxes: selected ? [selected.bbox] : [], markers, measure: points }),
     onClick: (sx, sy, view) => {

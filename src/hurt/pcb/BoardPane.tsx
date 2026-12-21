@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { compileBoard, compileHoles, compileItems, type CompiledBoard } from './compile'
 import type { Connectivity } from './connect'
 import { connectivity } from './load'
-import { emptyBounds, hasArea, shapeBounds, type Board, type Bounds, type Marker } from './model'
+import { emptyBounds, hasArea, shapeBounds, type Board, type BoardLayer, type Bounds, type Marker } from './model'
 import { BOARD_BACKGROUND, layerColor, layerTitle, listOrder } from './palette'
 import { BoardPicker, snapPoint, type Picked } from './pick'
 import { MeasureReadout, addMeasurePoint, type MeasurePoint } from '../ui/Measure'
@@ -27,6 +27,34 @@ function partBounds(board: Board, part: number): Bounds | null {
   const b = emptyBounds()
   board.items.forEach((item) => item.part === part && shapeBounds(item.shape, b))
   return hasArea(b) ? b : null
+}
+
+// What a side shows, like pcbview.io: its silkscreen and copper, and the board's outline.
+function sideLayer(layer: BoardLayer, side: 'top' | 'bottom') {
+  return layer.kind === 'edge' || (layer.side === side && (layer.kind === 'copper' || layer.kind === 'silk'))
+}
+
+function startingLayers(board: Board) {
+  if (board.layers.some((l) => l.side === 'top' && l.kind === 'copper'))
+    return board.layers.map((l) => sideLayer(l, 'top'))
+  return board.layers.map((l) => l.kind !== 'courtyard' && l.kind !== 'margin' && l.kind !== 'adhesive')
+}
+
+// Each part's reference, centred on the part and sized from it.
+function partLabels(board: Board) {
+  const boxes = board.parts.map((p) => (p.bbox && hasArea(p.bbox) ? p.bbox : null))
+  if (boxes.some((b) => !b)) {
+    const grown = board.parts.map(() => emptyBounds())
+    for (const item of board.items)
+      if (item.part !== undefined && !boxes[item.part]) shapeBounds(item.shape, grown[item.part])
+    grown.forEach((b, i) => !boxes[i] && hasArea(b) && (boxes[i] = b))
+  }
+  return board.parts.flatMap((part, i) => {
+    const b = boxes[i]
+    if (!b || !part.ref) return []
+    const size = Math.max(b.maxX - b.minX, b.maxY - b.minY) * 0.35
+    return [{ text: part.ref, x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2, size, side: part.side }]
+  })
 }
 
 export interface BoardControls {
@@ -111,9 +139,18 @@ export default function BoardPane({
 }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const [surface, setSurface] = useState<BoardCanvas | null>(null)
-  const [visible, setVisible] = useState<boolean[]>(() =>
-    board.layers.map((l) => l.kind !== 'courtyard' && l.kind !== 'margin' && l.kind !== 'adhesive'),
-  )
+  const [visible, setVisible] = useState<boolean[]>(() => startingLayers(board))
+  const [showLabels, setShowLabels] = useState(true)
+  const allLabels = useMemo(() => partLabels(board), [board])
+  // A side's references show while its silkscreen does.
+  const labels = useMemo(() => {
+    if (!showLabels) return []
+    const silk = (side: 'top' | 'bottom') =>
+      board.layers.some((l, i) => visible[i] && l.kind === 'silk' && l.side === side)
+    const top = silk('top')
+    const bottom = silk('bottom')
+    return allLabels.filter((l) => (l.side === 'bottom' ? bottom : top))
+  }, [showLabels, allLabels, board, visible])
   // Seen from below, mirrored; and copper pours shown or left out.
   const [flipped, setFlipped] = useState(false)
   const [fills, setFills] = useState(true)
@@ -237,7 +274,7 @@ export default function BoardPane({
     draw: (view) => {
       if (!surface) return
       surface.compiled = noZones ?? compiled
-      surface.render({ view, visible, holes: showHoles, selection, markers, measure: points })
+      surface.render({ view, visible, holes: showHoles, labels, selection, markers, measure: points })
     },
     onClick: (sx, sy, view) => {
       const p = stage.world(sx, sy)
@@ -255,7 +292,7 @@ export default function BoardPane({
     },
   })
 
-  useEffect(() => stage.request(), [stage, visible, selection, showHoles, noZones, surface, markers, points])
+  useEffect(() => stage.request(), [stage, visible, selection, showHoles, noZones, surface, markers, points, labels])
   useEffect(() => {
     if (!controls.measuring) setPoints([])
   }, [controls.measuring])
@@ -366,7 +403,7 @@ export default function BoardPane({
                 aria-pressed={!flipped}
                 onClick={() => {
                   setFlipped(false)
-                  only((i) => board.layers[i].side !== 'bottom' && board.layers[i].kind !== 'courtyard')
+                  only((i) => sideLayer(board.layers[i], 'top'))
                 }}
               >
                 Top
@@ -376,7 +413,7 @@ export default function BoardPane({
                 aria-pressed={flipped}
                 onClick={() => {
                   setFlipped(true)
-                  only((i) => board.layers[i].side !== 'top' && board.layers[i].kind !== 'courtyard')
+                  only((i) => sideLayer(board.layers[i], 'bottom'))
                 }}
               >
                 Bottom
@@ -386,11 +423,28 @@ export default function BoardPane({
               Fit
             </button>
           </div>
-          {hasZones && (
-            <button type="button" className="hurt-pcb__btn" aria-pressed={fills} onClick={() => setFills(!fills)}>
-              Copper pours
-            </button>
-          )}
+          <div className="hurt-pcb__row">
+            {allLabels.length > 0 && (
+              <button
+                type="button"
+                className="hurt-pcb__btn is-grow"
+                aria-pressed={showLabels}
+                onClick={() => setShowLabels(!showLabels)}
+              >
+                Labels
+              </button>
+            )}
+            {hasZones && (
+              <button
+                type="button"
+                className="hurt-pcb__btn is-grow"
+                aria-pressed={fills}
+                onClick={() => setFills(!fills)}
+              >
+                Copper pours
+              </button>
+            )}
+          </div>
         </div>
         <div className="hurt-pcb__tabs" role="tablist">
           {(['layers', 'parts', 'nets'] as const).map((tab) =>

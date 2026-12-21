@@ -280,7 +280,7 @@ export class PinPainter extends SchematicItemPainter {
                 pin.position,
                 num_placement,
                 def.number.effects,
-                gfx.state.stroke,
+                this.dim_if_needed(this.theme.pin_number),
             );
         }
     }

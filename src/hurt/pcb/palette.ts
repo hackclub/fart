@@ -1,21 +1,29 @@
 import type { BoardLayer } from './model'
 
-// KiCad's default colour theme, so every format looks like the KiCad PCB editor and schematic editor.
+// pcbview.io's look, so every format is drawn the same: copper, silkscreen and a yellow outline on near-black for
+// boards, and one dark ink on off-white paper for schematics.
 
-export const BOARD_BACKGROUND = '#001023'
-export const SCHEMATIC_BACKGROUND = '#f5f4ef'
-export const SCHEMATIC_PAPER_EDGE = '#848484'
+export const BOARD_BACKGROUND = '#111213'
+export const SCHEMATIC_BACKGROUND = '#fbfbf8'
+// Around the paper, for sheets with a paper size.
+export const SCHEMATIC_SURROUND = '#d6d6d2'
+export const SCHEMATIC_INK = '#1f1f1d'
+// The drawing sheet's frame and title block, and pin numbers.
+export const SCHEMATIC_MUTED = '#8b8b86'
+// Sheet boxes and symbol bodies.
+export const SCHEMATIC_TINT = '#f2efe2'
+// The selected net or symbol on a schematic.
+export const SCHEMATIC_SELECTED = '#ff5a14'
+// The board's outline is drawn at least this wide, in millimetres.
+export const OUTLINE_WIDTH = 0.375
 
 export const HOLE_COLORS = {
-  via: '#ececec',
-  plated: '#e3b72e',
-  nonPlated: '#1ac4d2',
-  hole: BOARD_BACKGROUND,
+  hole: '#0c0c0c',
 }
 
 const INNER = [
-  '#7fc87f',
-  '#ce7d2c',
+  '#5fb85f',
+  '#c9922e',
   '#4fcbcb',
   '#db628b',
   '#a7a5c6',
@@ -32,39 +40,26 @@ const INNER = [
   '#f2eda1',
 ]
 
-const NAMED: Record<string, [string, number]> = {
-  'F.Cu': ['#c83434', 1],
-  'B.Cu': ['#4d7fc4', 1],
-  'F.Mask': ['#d864ff', 0.4],
-  'B.Mask': ['#02ffee', 0.4],
-  'F.Paste': ['#b4a09a', 0.9],
-  'B.Paste': ['#00c2c2', 0.9],
-  'F.SilkS': ['#f2eda1', 1],
-  'B.SilkS': ['#e8b2a7', 1],
-  'F.Adhes': ['#840084', 1],
-  'B.Adhes': ['#000084', 1],
-  'F.Fab': ['#afafaf', 1],
-  'B.Fab': ['#585d84', 1],
-  'F.CrtYd': ['#ff26e2', 1],
-  'B.CrtYd': ['#26e9ff', 1],
-  'Edge.Cuts': ['#d0d2cd', 1],
-  Margin: ['#ff26e2', 1],
-  'Dwgs.User': ['#c2c2c2', 1],
-  'Cmts.User': ['#5994dc', 1],
-  'Eco1.User': ['#b4dbd2', 1],
-  'Eco2.User': ['#d8c852', 1],
-}
+const DRAWING = '#9a9a9a'
 
-const USER = ['#c2c2c2', '#5994dc', '#b4dbd2', '#d8c852']
+const NAMED: Record<string, [string, number]> = {
+  'F.Cu': ['#d4473f', 0.9],
+  'B.Cu': ['#4a7fd0', 0.9],
+  'F.Mask': ['#c060f0', 0.4],
+  'B.Mask': ['#20d0c0', 0.4],
+  'F.Paste': ['#b8b0b0', 0.9],
+  'B.Paste': ['#a8b0b8', 0.9],
+  'F.SilkS': ['#f2eecb', 0.95],
+  'B.SilkS': ['#e3b7aa', 0.95],
+  'Edge.Cuts': ['#ffcc00', 1],
+}
 
 export function layerColor(layer: BoardLayer): { color: string; alpha: number } {
   const named = NAMED[layer.name]
   if (named) return { color: named[0], alpha: named[1] }
   const inner = /^In(\d+)\.Cu$/.exec(layer.name)
-  if (inner) return { color: INNER[(Number(inner[1]) - 1) % INNER.length], alpha: 1 }
-  const user = /^User\.(\d+)$/.exec(layer.name)
-  if (user) return { color: USER[(Number(user[1]) - 1) % USER.length], alpha: 1 }
-  return { color: '#c2c2c2', alpha: 1 }
+  if (inner) return { color: INNER[(Number(inner[1]) - 1) % INNER.length], alpha: 0.9 }
+  return { color: DRAWING, alpha: 1 }
 }
 
 const FRONT_ORDER = ['F.Fab', 'F.CrtYd', 'F.Paste', 'F.Adhes', 'F.SilkS', 'F.Mask', 'F.Cu']
@@ -194,13 +189,6 @@ export const SCHEMATIC_COLORS = {
   sheetName: '#006464',
   sheetFile: '#725600',
   frame: '#840000',
-}
-
-// A layer colour moved towards white, for copper that is selected or connected to the selection.
-export function brighten(color: string, amount = 0.45) {
-  const n = parseInt(color.slice(1), 16)
-  const mix = (c: number) => Math.round(c + (255 - c) * amount)
-  return `rgb(${mix((n >> 16) & 255)}, ${mix((n >> 8) & 255)}, ${mix(n & 255)})`
 }
 
 export const HIGHLIGHT = '#ffffff'

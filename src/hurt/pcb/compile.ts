@@ -6,8 +6,10 @@ import {
   type Hole,
   type Item,
   type Sheet,
+  type SchShape,
   type Shape,
 } from './model'
+import { SCHEMATIC_INK, SCHEMATIC_MUTED, SCHEMATIC_TINT } from './palette'
 
 // Shapes batched into a few Path2D objects per chunk of consecutive items, so a frame is a handful of fill and stroke
 // calls per layer rather than one per pad or track. Chunks carry their bounds so off-screen ones are skipped.
@@ -201,6 +203,29 @@ export interface SheetChunk {
   hairlines: { color: string; path: Path2D }[]
 }
 
+// KiCad's pin number colour, in the forms the formats write it.
+const PIN_NUMBER = new Set(['#a90000', 'rgb(169, 0, 0)', 'rgba(169, 0, 0, 1)'])
+
+function isLight(color: string) {
+  const hex = /^#([0-9a-f]{6})$/i.exec(color)
+  const rgb = hex
+    ? [0, 2, 4].map((i) => parseInt(hex[1].slice(i, i + 2), 16))
+    : (/rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(color)?.slice(1, 4).map(Number) ?? [0, 0, 0])
+  return rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11 > 200
+}
+
+// Every format's colours folded into pcbview.io's: one dark ink, a grey for the drawing sheet and pin numbers, and a
+// pale tint for filled bodies.
+function ink(s: SchShape) {
+  return s.role === 'frame' || PIN_NUMBER.has(s.color) ? SCHEMATIC_MUTED : SCHEMATIC_INK
+}
+
+function paint(s: SchShape) {
+  if (!s.fill) return undefined
+  if (isLight(s.fill)) return SCHEMATIC_TINT
+  return ink(s)
+}
+
 export function compileSheet(sheet: Sheet, only?: Set<number>): SheetChunk[] {
   const chunks: SheetChunk[] = []
   let fills = new Map<string, Path2D>()
@@ -228,9 +253,11 @@ export function compileSheet(sheet: Sheet, only?: Set<number>): SheetChunk[] {
     const shape = s.shape
     shapeBounds(shape, bounds)
     count++
-    if (s.fill && shape.t !== 'line') {
-      let path = fills.get(s.fill)
-      if (!path) fills.set(s.fill, (path = new Path2D()))
+    const fill = paint(s)
+    const color = ink(s)
+    if (fill && shape.t !== 'line') {
+      let path = fills.get(fill)
+      if (!path) fills.set(fill, (path = new Path2D()))
       if (shape.t === 'poly') shape.rings.forEach((ring, i) => addRing(path, ring, i === 0))
       else {
         path.moveTo(shape.x + shape.r, shape.y)
@@ -241,13 +268,13 @@ export function compileSheet(sheet: Sheet, only?: Set<number>): SheetChunk[] {
     const w = shape.t === 'poly' ? 0 : shape.w
     let path: Path2D
     if (w > 0) {
-      const key = `${s.color}|${Math.round(w * 1e4)}`
+      const key = `${color}|${Math.round(w * 1e4)}`
       let entry = strokes.get(key)
-      if (!entry) strokes.set(key, (entry = { color: s.color, w, path: new Path2D() }))
+      if (!entry) strokes.set(key, (entry = { color, w, path: new Path2D() }))
       path = entry.path
     } else {
-      let entry = hairlines.get(s.color)
-      if (!entry) hairlines.set(s.color, (entry = new Path2D()))
+      let entry = hairlines.get(color)
+      if (!entry) hairlines.set(color, (entry = new Path2D()))
       path = entry
     }
     if (shape.t === 'line') addPolyline(path, shape.pts)
