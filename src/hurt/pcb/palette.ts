@@ -1,17 +1,17 @@
 import type { BoardLayer } from './model'
 
-// pcbview.io's look, so every format is drawn the same: copper, silkscreen and a yellow outline on near-black for
-// boards, and one dark ink on off-white paper for schematics.
+// pcbview.io's dark look, so every format is drawn the same: copper, silkscreen and a yellow outline on near-black
+// for boards, and one light ink on charcoal paper for schematics.
 
-export const BOARD_BACKGROUND = '#111213'
-export const SCHEMATIC_BACKGROUND = '#fbfbf8'
+export const BOARD_BACKGROUND = '#0b0b0b'
+export const SCHEMATIC_BACKGROUND = '#1d1d1c'
 // Around the paper, for sheets with a paper size.
-export const SCHEMATIC_SURROUND = '#d6d6d2'
-export const SCHEMATIC_INK = '#1f1f1d'
+export const SCHEMATIC_SURROUND = '#101010'
+export const SCHEMATIC_INK = '#dcdcd6'
 // The drawing sheet's frame and title block, and pin numbers.
-export const SCHEMATIC_MUTED = '#8b8b86'
+export const SCHEMATIC_MUTED = '#85857f'
 // Sheet boxes and symbol bodies.
-export const SCHEMATIC_TINT = '#f2efe2'
+export const SCHEMATIC_TINT = '#262520'
 // The selected net or symbol on a schematic.
 export const SCHEMATIC_SELECTED = '#ff5a14'
 // The board's outline is drawn at least this wide, in millimetres.

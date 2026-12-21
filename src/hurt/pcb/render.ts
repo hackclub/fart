@@ -437,7 +437,7 @@ export class SheetCanvas extends Surface {
     if (this.paper) {
       const p = this.paper
       ctx.save()
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.12)'
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.5)'
       ctx.shadowBlur = 6 * this.dpr
       ctx.shadowOffsetY = 1 * this.dpr
       ctx.fillStyle = SCHEMATIC_BACKGROUND

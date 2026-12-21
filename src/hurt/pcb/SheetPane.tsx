@@ -300,7 +300,7 @@ export default function SheetPane({
           </>
         )}
       </aside>
-      <div className="hurt-pcb__stage is-light">
+      <div className="hurt-pcb__stage">
         <canvas ref={canvas} className="hurt-pcb__canvas" />
         <div className="hurt-pcb__corner">
           {current.parent >= 0 && (
@@ -324,7 +324,7 @@ export default function SheetPane({
           </div>
         )}
         {!selected && net === null && !measuring && (current.links.length > 0 || schematic.nets.length > 0) && (
-          <p className="hurt-pcb__hint">
+          <p className="hurt-pcb__hint is-dark">
             {[
               schematic.nets.length > 0 ? 'Click a wire or pin to follow its net.' : '',
               current.links.length > 0 ? 'Click a sheet box to open it.' : '',
