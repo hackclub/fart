@@ -46,10 +46,45 @@ export interface RepoFiles {
   // `ref` is a commit SHA, branch or tag; without it the default branch's latest commit.
   snapshot(ref?: string): Promise<Snapshot | null>
   commits(): Promise<{ commits: CommitEntry[]; complete: boolean } | null>
+  // When each file and folder directly inside `dir` last changed, by name; null when the host can't say.
+  commitDates(dir: string): Promise<Record<string, string> | null>
   compare(base: string, head: string): Promise<unknown>
   attachmentUrl(path: string, id: string): Promise<string | null>
   rawUrl(sha: string, path: string): string
   mediaUrl(sha: string, path: string): string
+}
+
+const DATED_ENTRIES = 400
+const DATE_CONCURRENCY = 4
+
+// Looks up the last commit date of everything directly inside `dir`, a batch of paths per request.
+export async function datesInBatches(
+  snapshot: Snapshot,
+  dir: string,
+  size: number,
+  load: (paths: string[]) => Promise<(string | null)[] | null>,
+) {
+  const prefix = dir ? `${dir}/` : ''
+  const names = new Set<string>()
+  for (const { path } of snapshot.files)
+    if (path.startsWith(prefix)) names.add(path.slice(prefix.length).split('/', 1)[0])
+  const entries = [...names].slice(0, DATED_ENTRIES)
+  const batches: string[][] = []
+  for (let i = 0; i < entries.length; i += size) batches.push(entries.slice(i, i + size))
+  const dates: [string, string][] = []
+  let next = 0
+  let answered = batches.length === 0
+  const worker = async () => {
+    while (next < batches.length) {
+      const batch = batches[next++]
+      const found = await load(batch.map((name) => prefix + name))
+      if (!found) continue
+      answered = true
+      found.forEach((date, i) => date && dates.push([batch[i], date]))
+    }
+  }
+  await Promise.all(Array.from({ length: DATE_CONCURRENCY }, worker))
+  return answered ? Object.fromEntries(dates) : null
 }
 
 export function encodePath(path: string) {

@@ -3,6 +3,7 @@ import {
   REF,
   SHA,
   cached,
+  datesInBatches,
   parseJson,
   request,
   type CommitEntry,
@@ -22,6 +23,8 @@ const TREE_PAGES = 50
 const SIZE_BATCH = 80
 const SIZE_CONCURRENCY = 4
 const COMMIT_PAGE = 100
+// Each path's last commit costs about 17 of the same 200 points.
+const DATE_BATCH = 10
 const COMPARE_BYTES = 16 * 1024 * 1024
 
 const MINUTE = 60 * 1000
@@ -97,6 +100,32 @@ export class GitLabRepo implements RepoFiles {
         complete: batch.length < COMMIT_PAGE,
       }
     })
+  }
+
+  async commitDates(dir: string) {
+    const snapshot = await this.snapshot()
+    if (!snapshot) return null
+    return datesInBatches(snapshot, dir, DATE_BATCH, (paths) =>
+      this.#cached(['dates', snapshot.sha, ...paths], SNAPSHOT_TTL, async () => {
+        const query = `query($project: ID!, $ref: String!, ${paths.map((_, i) => `$p${i}: String!`).join(', ')}) {
+          project(fullPath: $project) { repository {
+            ${paths.map((_, i) => `p${i}: tree(ref: $ref, path: $p${i}) { lastCommit { committedDate } }`).join('\n')}
+          } }
+        }`
+        const variables = {
+          project: this.#path,
+          ref: snapshot.sha,
+          ...Object.fromEntries(paths.map((p, i) => [`p${i}`, p])),
+        }
+        const response = await request(`${ORIGIN}/api/graphql`, {
+          event: 'gitlab_api_error',
+          headers: { ...headers(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, variables }),
+        })
+        const found = parseJson<GitLabDates>(response?.text)?.data?.project?.repository
+        return found ? paths.map((_, i) => found[`p${i}`]?.lastCommit?.committedDate ?? null) : null
+      }),
+    )
   }
 
   async compare(base: string, head: string) {
@@ -222,6 +251,12 @@ export class GitLabRepo implements RepoFiles {
 interface GitLabTreeEntry {
   path: string
   type: string
+}
+
+interface GitLabDates {
+  data?: {
+    project?: { repository?: Record<string, { lastCommit?: { committedDate?: string } | null } | null> | null } | null
+  }
 }
 
 interface GitLabCommit {

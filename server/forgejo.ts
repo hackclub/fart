@@ -97,6 +97,19 @@ export class ForgejoRepo implements RepoFiles {
     })
   }
 
+  async commitDates(dir: string) {
+    const snapshot = await this.snapshot()
+    if (!snapshot || (dir && !snapshot.files.some((f) => f.path.startsWith(`${dir}/`)))) return null
+    return this.#cached(['dates', snapshot.sha, dir], SNAPSHOT_TTL, async () => {
+      const entries = await this.#get<{ name: string; last_commit_when?: string }[]>(
+        `/contents${dir ? `/${encodePath(dir)}` : ''}?ref=${encodeURIComponent(snapshot.sha)}`,
+        8,
+      )
+      if (!Array.isArray(entries)) return null
+      return Object.fromEntries(entries.flatMap((e) => (e.last_commit_when ? [[e.name, e.last_commit_when]] : [])))
+    })
+  }
+
   async compare(base: string, head: string) {
     if (!SHA.test(base) || !SHA.test(head)) return null
     return this.#cached(['compare', base, head], SNAPSHOT_TTL, async () => {

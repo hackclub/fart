@@ -1,4 +1,15 @@
-import { FULL_SHA, REF, SHA, cached, encodePath, parseJson, request, type RepoFiles, type Snapshot } from './http.ts'
+import {
+  FULL_SHA,
+  REF,
+  SHA,
+  cached,
+  datesInBatches,
+  encodePath,
+  parseJson,
+  request,
+  type RepoFiles,
+  type Snapshot,
+} from './http.ts'
 import { COMPARE_FILE_LIMIT, compareFile } from './diff.ts'
 
 const API = 'https://api.github.com'
@@ -12,6 +23,7 @@ const HEAD_TTL = MINUTE
 const SNAPSHOT_TTL = 24 * 60 * MINUTE
 const RENDERED_TTL = 2 * MINUTE
 const COMMIT_PAGE = 100
+const DATE_BATCH = 40
 
 export function validRepo(repo: string) {
   return REPO.test(repo)
@@ -58,6 +70,30 @@ export class GitHubRepo implements RepoFiles {
       if (!Array.isArray(batch)) return null
       return { commits: batch.map(commitEntry), complete: batch.length < COMMIT_PAGE }
     })
+  }
+
+  // Only GraphQL answers for many paths at once, and GitHub needs a token for that.
+  async commitDates(dir: string) {
+    const snapshot = process.env.GITHUB_TOKEN ? await this.snapshot() : null
+    if (!snapshot) return null
+    const [owner, name] = this.repo.split('/')
+    return datesInBatches(snapshot, dir, DATE_BATCH, (paths) =>
+      this.#cached(['dates', snapshot.sha, ...paths], SNAPSHOT_TTL, async () => {
+        const query = `query($owner: String!, $name: String!, $sha: GitObjectID!, ${paths.map((_, i) => `$p${i}: String!`).join(', ')}) {
+          repository(owner: $owner, name: $name) { object(oid: $sha) { ... on Commit {
+            ${paths.map((_, i) => `p${i}: history(first: 1, path: $p${i}) { nodes { committedDate } }`).join('\n')}
+          } } }
+        }`
+        const variables = { owner, name, sha: snapshot.sha, ...Object.fromEntries(paths.map((p, i) => [`p${i}`, p])) }
+        const response = await request(`${API}/graphql`, {
+          event: 'github_api_error',
+          headers: headers({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ query, variables }),
+        })
+        const found = parseJson<GitDates>(response?.text)?.data?.repository?.object
+        return found ? paths.map((_, i) => found[`p${i}`]?.nodes?.[0]?.committedDate ?? null) : null
+      }),
+    )
   }
 
   async compare(base: string, head: string) {
@@ -143,6 +179,10 @@ interface GitCommit {
   sha: string
   author?: { login?: string } | null
   commit?: { message?: string; author?: { name?: string; date?: string }; committer?: { date?: string } }
+}
+
+interface GitDates {
+  data?: { repository?: { object?: Record<string, { nodes?: { committedDate?: string }[] } | null> | null } | null }
 }
 
 interface GitCompareFile {

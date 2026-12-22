@@ -6,6 +6,7 @@ const SNAPSHOT_TTL_MS = 60 * 1000
 export interface RepoEndpoints {
   files: string
   commits: string
+  dates: string
   compare: string
   convert: string
   converted: string
@@ -22,6 +23,7 @@ function endpointsAt(files: string, base: string): RepoEndpoints {
   return {
     files,
     commits: `${base}/commits`,
+    dates: `${base}/dates`,
     compare: `${base}/compare`,
     convert: `${base}/convert`,
     converted: `${base}/converted`,
@@ -60,6 +62,14 @@ export function snapshotSource(endpoints: RepoEndpoints, snapshot: SnapshotData)
 
 export function loadCommits(endpoints: RepoEndpoints, signal?: AbortSignal) {
   return getJson<{ commits: CommitData[]; complete: boolean; ships: ShipMark[] }>(endpoints.commits, signal)
+}
+
+export async function loadDates(endpoints: RepoEndpoints, dir: string, signal?: AbortSignal) {
+  const { dates } = await getJson<{ dates: Record<string, string> }>(
+    `${endpoints.dates}?${new URLSearchParams({ dir })}`,
+    signal,
+  )
+  return new Map(Object.entries(dates))
 }
 
 export function loadCompare(endpoints: RepoEndpoints, base: string, head: string, signal?: AbortSignal) {

@@ -46,7 +46,7 @@
 .hurt__prep { margin-left: auto; }
 .hurt__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
 
-.hurt__body { display: grid; grid-template-columns: var(--hurt-side, 19rem) auto minmax(0, 1fr); min-height: 0; }
+.hurt__body { display: grid; grid-template-columns: var(--hurt-side, 14.5rem) auto minmax(0, 1fr); min-height: 0; }
 .hurt__body.is-collapsed { grid-template-columns: minmax(0, 1fr); }
 .hurt__side { min-width: 0; min-height: 0; container: hurt-side / inline-size; }
 
@@ -200,11 +200,12 @@
 .hurt-files__views button { min-width: 0; padding: 0.3rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: transparent; color: var(--color-grey-2); border: 0; font: inherit; font-size: 0.8125rem; cursor: pointer; }
 .hurt-files__views button.is-active { background: var(--color-bone); color: var(--color-onwhite); }
 .hurt-files__list { overflow: auto; padding-bottom: 1rem; }
-.hurt-files__group + .hurt-files__group { margin-top: 0.4rem; }
+.hurt-files__group + .hurt-files__group::before { content: ''; display: block; margin: 0.5rem 0.6rem 0.2rem; border-top: var(--border-hair) solid var(--hurt-line); }
 .hurt-files__title { margin: 0; padding: 0.6rem 0.6rem 0.2rem; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-grey-3); }
 .hurt-files__row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-auto-flow: column;
   align-items: center;
   gap: 0.45rem;
   width: 100%;
@@ -221,24 +222,23 @@
 a.hurt-files__row { text-decoration: none; }
 .hurt-files__row:hover { background: var(--panel-wash); color: var(--color-paper); }
 .hurt-files__row.is-selected { background: var(--panel-wash-heavy); border-left-color: var(--color-bone); color: var(--color-paper); }
-.hurt-files__row.is-risky { color: var(--color-warn); }
+.hurt-files__row.is-risky { color: var(--color-red-soft); }
+.hurt-files__row.is-pending { color: var(--color-warn); }
 .hurt-files__more { width: 100%; padding: 0.25rem 0.6rem 0.25rem calc(0.6rem + var(--border-ui)); background: transparent; color: var(--color-grey-3); border: 0; font: inherit; font-size: 0.75rem; font-weight: 400; text-align: left; cursor: pointer; }
 .hurt-files__more:hover { color: var(--color-paper); text-decoration: underline; }
-.hurt-files__folder { grid-template-columns: auto minmax(0, 1fr); color: var(--color-grey-2); }
+.hurt-files__folder { color: var(--color-grey-2); }
 .hurt-files__folder .hurt-files__name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hurt-files__name { display: grid; min-width: 0; }
 .hurt-files__name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hurt-files__file { display: flex; }
+.hurt-files__stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.hurt-files__ext { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .hurt-files__sub { font-weight: 400; font-size: 0.75rem; color: var(--color-grey-3); }
 .hurt-files__size { font-weight: 400; font-size: 0.75rem; color: var(--color-grey-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 @container hurt-side (max-width: 17rem) {
   .hurt-files__row { --hurt-indent: 0.5rem; gap: 0.3rem; padding-right: 0.4rem; }
-  .hurt-files__size { font-size: 0.6875rem; }
+  .hurt-files__size { display: none; }
 }
-.hurt-files__dot { width: 0.45rem; height: 0.45rem; }
-.hurt-files__dot.is-queued { border: var(--border-hair) solid var(--color-grey-3); }
-.hurt-files__dot.is-working { background: var(--color-warn); }
-.hurt-files__dot.is-ready { background: var(--color-ok); }
-.hurt-files__dot.is-failed { background: var(--color-red-soft); }
 
 /* --- 3D models ----------------------------------------------------------- */
 
@@ -660,7 +660,8 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-repo__row, .hurt-repo__columns { display: grid; grid-template-columns: 1rem minmax(0, 1fr) minmax(0, 1fr) 6rem; align-items: center; gap: 0.75rem; }
 .hurt-repo__columns { min-height: 2.5rem; font-weight: 700; color: var(--color-grey-2); }
 .hurt-repo__columns > :first-child { grid-column: 1 / 3; }
-.hurt-repo__columns > :last-child { text-align: right; }
+.hurt-repo__columns > :nth-child(n + 3) { text-align: right; }
+.hurt-repo__table.is-dated :is(.hurt-repo__row, .hurt-repo__columns) { grid-template-columns: 1rem minmax(0, 1fr) minmax(0, 1fr) 6rem 8rem; }
 .hurt-repo__row { width: 100%; padding: 0.5rem 1rem; background: transparent; color: var(--color-grey-1); border: 0; border-top: var(--border-hair) solid var(--hurt-line); font: inherit; text-align: left; cursor: pointer; }
 .hurt-repo__row .icon { color: var(--color-grey-3); width: 1rem; height: 1rem; }
 .hurt-repo__row .hurt-repo__folder { color: var(--color-bone); }
@@ -670,6 +671,7 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 .hurt-repo__name { color: var(--color-bone); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hurt-repo__kind, .hurt-repo__size { font-weight: 400; font-size: 0.8125rem; color: var(--color-grey-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hurt-repo__size { text-align: right; font-variant-numeric: tabular-nums; }
+.hurt-repo__date { grid-column: -2; text-align: right; font-weight: 400; font-size: 0.8125rem; color: var(--color-grey-3); white-space: nowrap; }
 .hurt-repo__readme { position: relative; }
 .hurt-repo__tabs { display: flex; flex-wrap: wrap; align-items: stretch; min-height: 3rem; padding: 0 6rem 0 0.5rem; background: var(--color-ground); border-bottom: var(--border-hair) solid var(--hurt-line); }
 .hurt-repo__tabs button { display: inline-flex; align-items: center; gap: 0.45rem; padding: 0 0.75rem; background: none; border: 0; border-bottom: var(--border-ui) solid transparent; color: var(--color-grey-2); font: inherit; cursor: pointer; }
@@ -698,6 +700,7 @@ button.hurt-checks__issue:hover { background: var(--panel-wash); }
 }
 @container hurt-repo (max-width: 40rem) {
   .hurt-repo__row, .hurt-repo__columns { grid-template-columns: 1rem minmax(0, 1fr) auto; }
+  .hurt-repo__table.is-dated :is(.hurt-repo__row, .hurt-repo__columns) { grid-template-columns: 1rem minmax(0, 1fr) 4.5rem 7rem; }
   .hurt-repo__kind, .hurt-repo__columns > :nth-child(2) { display: none; }
   .hurt-repo__find { flex-basis: 100%; margin-left: 0; }
   .hurt-repo__readme .hurt-doc__body { padding: 1rem; }

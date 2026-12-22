@@ -272,6 +272,7 @@ function firmwareRank(f: HurtFile) {
   if (FIRMWARE.test(f.path)) return 0
   if (FIRMWARE_CONFIG.test(f.path)) return 1
   if (FIRMWARE_IMAGE.test(f.path)) return 2
+  if (f.name.startsWith('.git')) return Infinity
   if (FIRMWARE_DIR.test(f.dir) && (f.kind === 'text' || (f.kind === 'binary' && !f.ext))) return 3
   return Infinity
 }

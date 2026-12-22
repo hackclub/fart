@@ -16,7 +16,7 @@ const PORT = Number(process.env.PORT ?? 3000)
 const DIST = resolve(import.meta.dirname, '../dist')
 const MINUTE = 60 * 1000
 const FULL_SHA = /^[0-9a-f]{40}$/
-const ACTIONS = new Set(['commits', 'compare', 'convert', 'converted', 'check', 'attachment'])
+const ACTIONS = new Set(['commits', 'dates', 'compare', 'convert', 'converted', 'check', 'attachment'])
 // Bearer tokens for apps (Fabricate, Half Life) that convert on behalf of their own reviewers.
 const CONVERT_TOKENS = tokens(process.env.CONVERT_TOKENS)
 // Bearer tokens for AI agents using the review tools at /mcp; apps with a convert token may use them too.
@@ -143,6 +143,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       const history = await files.commits()
       return history ? json(res, 200, { ...history, ships: [] }) : found(res, files, null)
     }
+    case 'dates':
+      return json(res, 200, { dates: (await files.commitDates(url.searchParams.get('dir') ?? '')) ?? {} })
     case 'compare':
       return found(
         res,
