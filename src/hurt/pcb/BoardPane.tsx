@@ -460,7 +460,14 @@ export default function BoardPane({
           <>
             <div className="hurt-pcb__presets">
               <span>
-                <button type="button" onClick={() => only(() => true)}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    only(() => true)
+                    setFills(true)
+                    setShowLabels(true)
+                  }}
+                >
                   Show all
                 </button>
                 <button type="button" onClick={() => only((i) => ['copper', 'edge'].includes(board.layers[i].kind))}>
