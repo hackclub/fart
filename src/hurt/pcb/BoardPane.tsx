@@ -470,9 +470,6 @@ export default function BoardPane({
                 >
                   Show all
                 </button>
-                <button type="button" onClick={() => only((i) => ['copper', 'edge'].includes(board.layers[i].kind))}>
-                  Copper
-                </button>
               </span>
               <span>Double-click a layer to show it alone</span>
             </div>
