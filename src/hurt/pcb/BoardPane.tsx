@@ -460,16 +460,22 @@ export default function BoardPane({
           <>
             <div className="hurt-pcb__presets">
               <span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    only(() => true)
-                    setFills(true)
-                    setShowLabels(true)
-                  }}
-                >
-                  Show all
-                </button>
+                {visible.every(Boolean) ? (
+                  <button type="button" onClick={() => only(() => false)}>
+                    Hide all
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      only(() => true)
+                      setFills(true)
+                      setShowLabels(true)
+                    }}
+                  >
+                    Show all
+                  </button>
+                )}
               </span>
               <span>Double-click a layer to show it alone</span>
             </div>
