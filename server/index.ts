@@ -125,7 +125,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
 
   const ip = clientIp(req)
   const converting = action === 'convert' || action === 'converted' || action === 'check'
-  const trusted = internal(req) || (converting && trustedCaller(req))
+  const trusted = internal(req) || ((converting || action === 'dates') && trustedCaller(req))
   if (converting && !trusted && req.headers.authorization)
     return json(res, 401, { error: 'FART does not recognise the token this app sent.' })
   if (!trusted && !limits.api.allow(ip)) return json(res, 429, { error: 'Too many requests, slow down.' })
