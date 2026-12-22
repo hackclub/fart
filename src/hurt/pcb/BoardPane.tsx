@@ -151,7 +151,7 @@ export default function BoardPane({
     const bottom = silk('bottom')
     return allLabels.filter((l) => (l.side === 'bottom' ? bottom : top))
   }, [showLabels, allLabels, board, visible])
-  // Seen from below, mirrored; and copper pours shown or left out.
+  // Viewed from bottom · mirrored; and copper pours shown or left out.
   const [flipped, setFlipped] = useState(false)
   const [fills, setFills] = useState(true)
   const hasZones = useMemo(() => board.items.some((i) => i.kind === 'zone'), [board])
@@ -300,11 +300,6 @@ export default function BoardPane({
     if (focus && surface) stage.zoomTo({ minX: focus.x - 2, minY: focus.y - 2, maxX: focus.x + 2, maxY: focus.y + 2 })
   }, [stage, focus, surface])
   useEffect(() => stage.setFlipped(flipped), [stage, flipped])
-  // Which side's set of layers is showing, if it is exactly one.
-  const face = useMemo(() => {
-    const is = (side: 'top' | 'bottom') => board.layers.every((l, i) => visible[i] === sideLayer(l, side))
-    return is('top') ? 'top' : is('bottom') ? 'bottom' : null
-  }, [board, visible])
   useEffect(() => setPicked(null), [board])
 
   const order = useMemo(() => listOrder(board.layers), [board])
@@ -401,15 +396,11 @@ export default function BoardPane({
         <div className="hurt-pcb__view">
           {views}
           <div className="hurt-pcb__row">
-            {/* Flipping also turns a side's own layers over to the other side's, unless other layers were chosen. */}
             <button
               type="button"
               className={flipped ? 'hurt-pcb__btn is-grow is-flipped' : 'hurt-pcb__btn is-grow'}
               aria-pressed={flipped}
-              onClick={() => {
-                if (face) only((i) => sideLayer(board.layers[i], flipped ? 'top' : 'bottom'))
-                setFlipped(!flipped)
-              }}
+              onClick={() => setFlipped(!flipped)}
             >
               {flipped ? 'Board flipped' : 'Flip board view'}
             </button>
@@ -553,7 +544,7 @@ export default function BoardPane({
       </aside>
       <div className={flipped ? 'hurt-pcb__stage is-flipped' : 'hurt-pcb__stage'}>
         <canvas ref={canvas} className="hurt-pcb__canvas" />
-        {flipped && <p className="hurt-pcb__flipped">Seen from below, mirrored</p>}
+        {flipped && <p className="hurt-pcb__flipped">Viewed from bottom · mirrored</p>}
         {controls.measuring && (
           <div className="hurt-pcb__readout">
             <MeasureReadout points={points} pxPerMm={1} subject="board" />
