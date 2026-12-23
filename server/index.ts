@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize, resolve, sep } from 'node:path'
-import { closeServer, log, shutdownDeadline, type RepoFiles } from './http.ts'
+import { closeServer, log, shutdownDeadline, type RepoFiles, type Snapshot } from './http.ts'
 import { openRepo } from './repos.ts'
 import * as conversion from './conversion.ts'
 import * as checks from './checks.ts'
@@ -25,6 +25,9 @@ const AGENT_TOKENS = [...tokens(process.env.AGENT_TOKENS), ...CONVERT_TOKENS]
 // The agent page runs in headless Chromium on this loopback-only port; requests on it are the server's own.
 const AGENT_PORT = Number(process.env.AGENT_PORT ?? 3101)
 const MCP_BODY_LIMIT = 1024 * 1024
+const MANY_FILES = 5000
+const LISTING_WAIT_MS = 5000
+const WORTH_CACHING = 64 * 1024
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -48,12 +51,10 @@ const TYPES: Record<string, string> = {
 }
 
 const index = existsSync(join(DIST, 'index.html')) ? readFileSync(join(DIST, 'index.html'), 'utf8') : null
-const indexTag = index ? `"${digest(index).toString('base64url')}"` : ''
 const csp = index ? contentSecurityPolicy(index) : ''
 
 const limits = {
   api: new RateLimit(240, MINUTE),
-  readAhead: new RateLimit(30, MINUTE),
   convert: new RateLimit(20, 60 * MINUTE),
   check: new RateLimit(30, 60 * MINUTE),
 }
@@ -143,7 +144,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
 
   switch (action) {
     case 'files':
-      return found(res, files, await files.snapshot())
+      return found(res, files, slim(await files.snapshot()))
     case 'commits': {
       const history = await files.commits()
       return history ? json(res, 200, { ...history, ships: [] }) : found(res, files, null)
@@ -266,11 +267,37 @@ function serveStatic(req: IncomingMessage, res: ServerResponse, url: URL) {
   }
   if (path.startsWith('/assets/')) return text(res, 404, 'Not found')
   if (!index) return text(res, 503, 'The app has not been built. Run npm run build.')
-  readAhead(req, url)
-  const headers = { 'Cache-Control': 'no-cache', 'Content-Security-Policy': csp, ETag: indexTag }
-  if (unchanged(req, indexTag)) return res.writeHead(304, headers).end()
-  res.writeHead(200, { ...headers, 'Content-Type': TYPES['.html'] })
-  res.end(req.method === 'HEAD' ? undefined : index)
+  return servePage(req, res, url, index)
+}
+
+// Opening a repository sends the page straight away and its file list as soon as the host has answered, in the same
+// response, which saves the browser another round trip.
+async function servePage(req: IncomingMessage, res: ServerResponse, url: URL, page: string) {
+  res.writeHead(200, { 'Content-Type': TYPES['.html'], 'Cache-Control': 'no-cache', 'Content-Security-Policy': csp })
+  if (req.method === 'HEAD') return res.end()
+  const files = pageRepo(req, url)
+  if (!files) return res.end(page)
+  const end = page.lastIndexOf('</body>')
+  res.write(page.slice(0, end).replace('<html', '<html data-listing'))
+  const late = new Promise<null>((resolve) => setTimeout(resolve, LISTING_WAIT_MS, null).unref())
+  const listing = await Promise.race([publicListing(files), late]).catch(() => null)
+  if (listing) res.write(`<script type="application/json" id="listing">${inlineJson(listing)}</script>`)
+  res.end(page.slice(end))
+}
+
+function pageRepo(req: IncomingMessage, url: URL) {
+  if (req.headers['sec-fetch-dest'] !== 'document' || req.headers['sec-purpose']) return null
+  const repo = repoFromLocation(url)
+  return repo && limits.api.allow(clientIp(req)) ? openRepo(repo.split('/')) : null
+}
+
+async function publicListing(files: RepoFiles) {
+  const [visible, snapshot] = await Promise.all([files.isPublic(), files.snapshot()])
+  return visible && snapshot && snapshot.files.length <= MANY_FILES ? snapshot : null
+}
+
+function inlineJson(data: unknown) {
+  return JSON.stringify(data).replaceAll('<', '\\u003c')
 }
 
 function acceptsBrotli(req: IncomingMessage) {
@@ -280,16 +307,6 @@ function acceptsBrotli(req: IncomingMessage) {
 function unchanged(req: IncomingMessage, tag: string) {
   const known = req.headers['if-none-match']
   return !!known && known.split(',').some((value) => value.trim().replace(/^W\//, '') === tag)
-}
-
-// A browser opening a repository's page asks for its file list a round trip later, so the list is fetched meanwhile.
-function readAhead(req: IncomingMessage, url: URL) {
-  if (req.method !== 'GET' || req.headers['sec-fetch-dest'] !== 'document' || req.headers['sec-purpose']) return
-  const repo = repoFromLocation(url)
-  if (!repo || !limits.readAhead.allow(clientIp(req))) return
-  const files = openRepo(repo.split('/'))
-  void files?.isPublic().catch(() => undefined)
-  void files?.snapshot().catch(() => undefined)
 }
 
 // Worker scripts and wasm under /assets are served without a CSP, which is what lets the
@@ -399,6 +416,13 @@ function apiRoute(pathname: string) {
   if (segments.length === 3 && !segments[0].includes('.') && ACTIONS.has(segments[2]))
     return { segments: segments.slice(0, 2), action: segments[2] }
   return { segments, action: 'files' }
+}
+
+// Blob ids barely compress, so a huge listing only carries them for the files worth caching by content.
+function slim(snapshot: Snapshot | null) {
+  if (!snapshot || snapshot.files.length <= MANY_FILES) return snapshot
+  const files = snapshot.files.map(({ sha, ...file }) => (sha && file.size >= WORTH_CACHING ? { ...file, sha } : file))
+  return { ...snapshot, files }
 }
 
 function found(res: ServerResponse, files: RepoFiles, data: unknown) {

@@ -5,4 +5,11 @@ import { startTheme } from './theme/store'
 
 startTheme()
 
-createRoot(document.getElementById('root')!).render(<App />)
+// The page is still arriving when this runs, so its body may not be there yet.
+function mount() {
+  const root = document.getElementById('root')
+  if (root) createRoot(root).render(<App />)
+  else setTimeout(mount, 10)
+}
+
+mount()

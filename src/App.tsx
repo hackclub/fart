@@ -1,9 +1,8 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import ThemeButton from './theme/ThemePanel'
 import { repoFrom, repoFromLocation, repoPath } from './repo'
+import Hurt from './hurt'
 import { useEscape } from './hurt/ui/useEscape'
-
-const Hurt = lazy(() => import('./hurt'))
 
 const SOURCE_URL = 'https://github.com/hackclub/fart'
 
@@ -75,18 +74,16 @@ export default function App() {
   if (repo)
     return (
       <div className="repo-viewer">
-        <Suspense fallback={<p className="repo-viewer__empty">Loading the file viewer…</p>}>
-          <Hurt
-            key={repo}
-            repo={repo}
-            tools={
-              <>
-                <RepoPicker initial={repo} collapsible />
-                <ThemeButton />
-              </>
-            }
-          />
-        </Suspense>
+        <Hurt
+          key={repo}
+          repo={repo}
+          tools={
+            <>
+              <RepoPicker initial={repo} collapsible />
+              <ThemeButton />
+            </>
+          }
+        />
       </div>
     )
 

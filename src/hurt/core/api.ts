@@ -42,13 +42,41 @@ const repos = new Map<string, { at: number; promise: Promise<LoadedRepo> }>()
 export function loadRepo(endpoints: RepoEndpoints): Promise<LoadedRepo> {
   const hit = repos.get(endpoints.files)
   if (hit && Date.now() - hit.at < SNAPSHOT_TTL_MS) return hit.promise
-  const promise = getJson<SnapshotData>(endpoints.files).then((snapshot) => ({
+  const promise = loadSnapshot(endpoints.files).then((snapshot) => ({
     snapshot,
     source: snapshotSource(endpoints, snapshot),
   }))
   repos.set(endpoints.files, { at: Date.now(), promise })
   promise.catch(() => repos.delete(endpoints.files))
   return promise
+}
+
+// The page may come with the listing of the repository it was opened on, or have asked for it already; either is used once.
+async function loadSnapshot(url: string) {
+  const page = window as { fartListing?: { url: string; response: Promise<Response> } }
+  const early = page.fartListing
+  delete page.fartListing
+  return (
+    (await inlineSnapshot(url)) ??
+    getJson<SnapshotData>(url, undefined, early?.url === url ? early.response : undefined)
+  )
+}
+
+async function inlineSnapshot(url: string) {
+  if (!('listing' in document.documentElement.dataset)) return null
+  delete document.documentElement.dataset.listing
+  if (document.readyState === 'loading')
+    await new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
+  const snapshot = parseSnapshot(document.getElementById('listing')?.textContent)
+  return snapshot && repoEndpoints(snapshot.repo).files.toLowerCase() === url.toLowerCase() ? snapshot : null
+}
+
+function parseSnapshot(text: string | null | undefined) {
+  try {
+    return text ? (JSON.parse(text) as SnapshotData) : null
+  } catch {
+    return null
+  }
 }
 
 export function snapshotSource(endpoints: RepoEndpoints, snapshot: SnapshotData): FileSource {
@@ -143,8 +171,10 @@ function wait(ms: number, signal?: AbortSignal) {
   })
 }
 
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin', signal })
+async function getJson<T>(url: string, signal?: AbortSignal, early?: Promise<Response>): Promise<T> {
+  const response =
+    (await early?.catch(() => null)) ??
+    (await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin', signal }))
   const body = await response.json().catch(() => null)
   if (!response.ok) throw new Error(body?.error ?? `The server answered ${response.status}.`)
   return body as T

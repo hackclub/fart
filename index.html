@@ -7,8 +7,8 @@
     <meta name="description" content="FART, the Fabricate Awesome Review Tool: browse the CAD models, PCBs, schematics and documents in any public GitHub hardware repository." />
     <title>FART</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://raw.githubusercontent.com" crossorigin />
     <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin />
-    <link rel="stylesheet" href="https://api.fontshare.com/v2/css?f[]=nippo@400,700&display=swap" />
     <script>
       try {
         var t = JSON.parse(localStorage.getItem('fart:theme') || 'null')
@@ -20,9 +20,23 @@
         }
       } catch (e) {}
     </script>
+    <script>
+      // Asks for the repository's file list before the app has loaded, unless the server is sending it with the page;
+      // core/api.ts picks the answer up.
+      if (!('listing' in document.documentElement.dataset) && /^\/([\w-]+|(gitlab\.com|codeberg\.org)(\/(?!-)[\w.-]+)+)\/(?!-)[\w.-]+$/.test(location.pathname) && !/\.git$|[?&]repo=/i.test(location.pathname + location.search)) {
+        var url = '/api/repos' + location.pathname
+        window.fartListing = { url: url, response: fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' }) }
+        window.fartListing.response.catch(function () {})
+      }
+      // Added by script so that a slow font service cannot hold up the first paint.
+      var font = document.createElement('link')
+      font.rel = 'stylesheet'
+      font.href = 'https://api.fontshare.com/v2/css?f[]=nippo@400,700&display=swap'
+      document.head.appendChild(font)
+    </script>
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" async src="/src/main.tsx"></script>
   </body>
 </html>
