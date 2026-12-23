@@ -16,6 +16,8 @@ import { readThreeMf, THREEMF_UNSUPPORTED, threeMfModel } from './threemf'
 import { partialSender, type OnPartial } from './partial'
 import { wireIndices } from './wire'
 import { loadOcct, meshParams, partsFromOcct, readInTurn, unmeshed, type OcctFormat } from './occt'
+import { BodyPool } from './pool'
+import type { BodyJob, MeshedBody } from './body'
 import {
   analyzePart,
   finishModel,
@@ -269,7 +271,12 @@ function placedPart(part: ModelPart, matrix: Matrix4): ModelPart {
 
 const IDENTITY = new Matrix4()
 
-async function readFcstd({ bytes }: Record<string, unknown>, progress: (message: string) => void, partial: OnPartial) {
+async function readFcstd(
+  { bytes }: Record<string, unknown>,
+  pool: BodyPool,
+  progress: (message: string) => void,
+  partial: OnPartial,
+) {
   const zip = openZip(bytes as ArrayBuffer)
   const entry = (name: string) => zip.entries.find((e) => e.name === name)
   const thumbnail = entry('thumbnails/Thumbnail.png')
@@ -368,50 +375,54 @@ async function readFcstd({ bytes }: Record<string, unknown>, progress: (message:
     },
   })
   const sender = partialSender(partial, instances.length)
-  const reader = await loadOcct()
+  pool.warm()
+  const readShape = async (object: FcObject, file: string): Promise<MeshedBody & { warning?: string }> => {
+    const found = entry(file)
+    if (!found || found.size === 0) return { parts: [], failed: 0 }
+    const data = await zip.read(found)
+    if (object.mesh)
+      try {
+        const { position, index } = readMeshKernel(data, object.label)
+        const part = analyzePart({ name: object.label, color: null, position, normal: null, index })
+        return { parts: [part], failed: 0 }
+      } catch (error) {
+        return { parts: [], failed: 0, warning: (error as Error).message }
+      }
+    const appearanceFile = appearances.get(object.name)
+    const appearanceEntry = appearanceFile ? entry(appearanceFile) : undefined
+    const colours = appearanceEntry ? fcAppearance(await zip.read(appearanceEntry)) : null
+    const cost = tessellateMs({ bytes: found.size, faces: 0, splines: 0 })
+    const body = await pool.mesh({ format: 'brep', data, label: object.label, colours }, cost)
+    return body ?? { parts: [], failed: 0 }
+  }
+  const shapes = new Map<string, ReturnType<typeof readShape>>()
+  const files = instances.map(({ object }) => object.shape ?? object.mesh!)
+  for (const [i, file] of files.entries()) if (!shapes.has(file)) shapes.set(file, readShape(instances[i].object, file))
+  progress('Tessellating solids')
+  const placed: ModelPart[][] = []
+  await gather(
+    files.map((file) => shapes.get(file)!),
+    (shape, i) => {
+      const { object, matrix, label } = instances[i]
+      const color = colors.get(object.name)
+      const opacity = opacities.get(object.name)
+      const look = opacity === undefined ? null : { opacity }
+      placed[i] = shape.parts.map((part) =>
+        placedPart({ ...part, name: label, color: part.color ?? color ?? null, look }, matrix),
+      )
+      sender.add(i, placed[i])
+    },
+    sender.settle,
+  )
   const parts: ModelPart[] = []
   const root: ModelNode = { name: '', parts: [], children: [] }
-  const shapes = new Map<string, ModelPart[]>()
-  const warnings: string[] = []
-  let failed = 0
-  for (const [at, { object, matrix, label }] of instances.entries()) {
-    const file = object.shape ?? object.mesh!
-    let shapeParts = shapes.get(file)
-    if (!shapeParts) {
-      shapeParts = []
-      shapes.set(file, shapeParts)
-      const found = entry(file)
-      if (!found || found.size === 0) continue
-      progress(`Tessellating ${object.label}`)
-      const data = await zip.read(found)
-      if (object.mesh) {
-        try {
-          const { position, index } = readMeshKernel(data, object.label)
-          shapeParts.push(analyzePart({ name: object.label, color: null, position, normal: null, index }))
-        } catch (error) {
-          warnings.push((error as Error).message)
-        }
-      } else {
-        const result = reader.ReadBrepFile(data, meshParams(found.size))
-        if (!result.success) continue
-        failed += unmeshed(result)
-        const appearanceFile = appearances.get(object.name)
-        const appearanceEntry = appearanceFile ? entry(appearanceFile) : undefined
-        const appearance = appearanceEntry ? fcAppearance(await zip.read(appearanceEntry)) : null
-        shapeParts.push(...partsFromOcct(result, object.label, appearance).parts)
-      }
-    }
-    const color = colors.get(object.name)
-    const opacity = opacities.get(object.name)
-    const look = opacity === undefined ? null : { opacity }
-    const placed = shapeParts.map((part) =>
-      placedPart({ ...part, name: label, color: part.color ?? color ?? null, look }, matrix),
-    )
-    const indices = placed.map((part) => parts.push(part) - 1)
-    sender.add(at, placed)
-    sender.settle()
-    if (indices.length) root.children.push({ name: label, parts: indices, children: [] })
+  for (const [i, own] of placed.entries()) {
+    const indices = own.map((part) => parts.push(part) - 1)
+    if (indices.length) root.children.push({ name: instances[i].label, parts: indices, children: [] })
   }
+  const read = await Promise.all(shapes.values())
+  const warnings = read.flatMap(({ warning }) => warning ?? [])
+  const failed = read.reduce((sum, shape) => sum + shape.failed, 0)
   if (failed > 0) warnings.push(`${failed} shapes could not be turned into triangles and are missing.`)
   if (arrays > 0) warnings.push(`${arrays} link ${arrays === 1 ? 'array is' : 'arrays are'} not shown.`)
   if (parts.length === 0 && externals.size > 0)
@@ -430,11 +441,12 @@ async function readFcstd({ bytes }: Record<string, unknown>, progress: (message:
 const TESSELLATE_MS = { shape: 3, megabyte: 150, face: 0.43, spline: 1.4, longSpan: 5.5 }
 const LONG_SPLINE_SPANS = 1000
 
-function tessellateMs(shape: { step: string | null; faces: number; splines: number; spans?: number }) {
-  if (!shape.step) return 0
+function tessellateMs(shape: { step?: string; bytes?: number; faces: number; splines: number; spans?: number }) {
+  const bytes = shape.bytes ?? shape.step?.length
+  if (!bytes) return 0
   return (
     TESSELLATE_MS.shape +
-    (TESSELLATE_MS.megabyte * shape.step.length) / 1e6 +
+    (TESSELLATE_MS.megabyte * bytes) / 1e6 +
     TESSELLATE_MS.face * shape.faces +
     TESSELLATE_MS.spline * shape.splines +
     TESSELLATE_MS.longSpan * Math.max(0, (shape.spans ?? 0) - LONG_SPLINE_SPANS)
@@ -458,64 +470,92 @@ async function savedPreview(png: Uint8Array | null): Promise<ModelPreview | null
   }
 }
 
-type Arrivals = { done: (key: string, parts: ModelPart[]) => void; settle: (ahead: number) => void }
+type Arrivals = { done: (key: string, parts: ModelPart[]) => void; settle: () => void }
 
-function cheapestFirst<T>(items: T[], cost: (item: T) => number) {
-  const costs = new Map(items.map((item) => [item, cost(item)]))
-  return [...items].sort((a, b) => costs.get(a)! - costs.get(b)!)
+const SETTLE_MS = 160
+
+function solidJob(shape: Pick<FusionShape, 'step' | 'colour' | 'faceColours'>, label?: string): BodyJob {
+  return { format: 'step', data: shape.step, label, colours: appearance(shape) }
 }
 
-async function meshShapes(
-  shapes: Map<string, FusionShape>,
-  progress: (message: string, expect?: number) => void,
-  arrivals?: Arrivals,
-) {
-  const reader = [...shapes.values()].some((shape) => shape.step) ? await loadOcct() : null
-  let expect = 0
-  for (const shape of shapes.values()) expect += tessellateMs(shape)
-  progress('Tessellating solids', expect)
-  const meshed = new Map<string, ModelPart[]>()
-  let failed = 0
-  const keep = (key: string, parts: ModelPart[]) => {
-    meshed.set(key, parts)
-    arrivals?.done(key, parts)
+function expectedMs(shapes: Parameters<typeof tessellateMs>[0][], workers: number) {
+  const costs = shapes.map(tessellateMs)
+  return Math.max(0, ...costs, costs.reduce((sum, cost) => sum + cost, 0) / workers)
+}
+
+async function gather<T>(bodies: Promise<T>[], done: (body: T, index: number) => void, settle?: () => void) {
+  let timer = 0
+  await Promise.all(
+    bodies.map(async (body, i) => {
+      done(await body, i)
+      if (!settle) return
+      settle()
+      clearTimeout(timer)
+      timer = self.setTimeout(settle, SETTLE_MS)
+    }),
+  )
+  clearTimeout(timer)
+}
+
+function fusionMesher(pool: BodyPool) {
+  pool.warm()
+  const bodies = new Map<string, Promise<MeshedBody | null>>()
+  const add = (key: string, shape: FusionShape) => {
+    if (shape.step) bodies.set(key, pool.mesh(solidJob(shape), tessellateMs(shape)))
   }
-  for (const [key, shape] of cheapestFirst([...shapes], ([, shape]) => tessellateMs(shape))) {
-    arrivals?.settle(tessellateMs(shape))
-    if (shape.mesh) {
-      const { positions: position, indices: index } = shape.mesh
-      keep(key, [
-        analyzePart({ name: '', color: packColor(shape.colour), position, normal: null, index, look: shape.look }),
-      ])
-      continue
+  const finish = async (
+    shapes: Map<string, FusionShape>,
+    progress: (message: string, expect?: number) => void,
+    arrivals?: Arrivals,
+  ) => {
+    progress('Tessellating solids', expectedMs([...shapes.values()], pool.size))
+    const meshed = new Map<string, ModelPart[]>()
+    let failed = 0
+    const keep = (key: string, parts: ModelPart[]) => {
+      const dressed = parts.map((part) => ({ ...part, look: shapes.get(key)!.look }))
+      meshed.set(key, dressed)
+      arrivals?.done(key, dressed)
     }
-    if (!shape.step || !reader) continue
-    const content = new TextEncoder().encode(shape.step)
-    const result = reader.ReadStepFile(content, meshParams(content.byteLength))
-    if (!result.success) {
-      failed++
-      continue
-    }
-    failed += unmeshed(result)
-    keep(
-      key,
-      partsFromOcct(result, undefined, appearance(shape)).parts.map((part) => ({ ...part, look: shape.look })),
+    const keys = [...bodies.keys()]
+    const solids = gather(
+      [...bodies.values()],
+      (body, i) => {
+        failed += body?.failed ?? 1
+        if (body) keep(keys[i], body.parts)
+      },
+      arrivals?.settle,
     )
+    for (const [key, { mesh, colour }] of shapes)
+      if (mesh)
+        keep(key, [
+          analyzePart({
+            name: '',
+            color: packColor(colour),
+            position: mesh.positions,
+            normal: null,
+            index: mesh.indices,
+          }),
+        ])
+    await solids
+    return { meshed, failed }
   }
-  return { meshed, failed }
+  return { add, finish }
 }
 
 async function readF3d(
   { bytes, name }: Record<string, unknown>,
+  pool: BodyPool,
   progress: (message: string, expect?: number) => void,
   partial: OnPartial,
 ) {
   progress('Reading the Fusion design')
   let preview: ModelPreview | null = null
-  const fusion = await readFusion(bytes as ArrayBuffer, String(name ?? ''), async (png) => {
+  const mesher = fusionMesher(pool)
+  const showPreview = async (png: Uint8Array | null) => {
     preview = await savedPreview(png)
     if (preview) partial({ preview })
-  })
+  }
+  const fusion = await readFusion(bytes as ArrayBuffer, String(name ?? ''), showPreview, mesher.add)
   const warnings = [...fusion.warnings]
   const parts: ModelPart[] = []
   const hidden: number[] = []
@@ -547,7 +587,7 @@ async function readF3d(
       }),
     })
     const sender = partialSender(partial, fusion.instances.length)
-    const { failed } = await meshShapes(fusion.shapes, progress, {
+    const { failed } = await mesher.finish(fusion.shapes, progress, {
       settle: sender.settle,
       done: (shape, bodies) => {
         for (const [i, instance] of copies.get(shape) ?? []) {
@@ -640,11 +680,13 @@ function fusionJoints(joints: FusionJoint[], paths: string[][]): ModelJoint[] {
 
 async function readF3dHistory(
   { bytes, name }: Record<string, unknown>,
+  pool: BodyPool,
   progress: (message: string, expect?: number) => void,
 ) {
   progress('Rebuilding the design history')
-  const fusion = await readFusionHistory(bytes as ArrayBuffer, String(name ?? ''))
-  const { meshed } = await meshShapes(fusion.shapes, progress)
+  const mesher = fusionMesher(pool)
+  const fusion = await readFusionHistory(bytes as ArrayBuffer, String(name ?? ''), mesher.add)
+  const { meshed } = await mesher.finish(fusion.shapes, progress)
   const history: ModelHistory = {
     parts: [],
     appear: [],
@@ -666,53 +708,61 @@ async function readF3dHistory(
 
 async function readXt(
   { bytes, name }: Record<string, unknown>,
+  pool: BodyPool,
   progress: (message: string, expect?: number) => void,
   partial: OnPartial,
 ) {
   progress('Reading the Parasolid bodies')
-  return solidModel(await readParasolid(new Uint8Array(bytes as ArrayBuffer), String(name ?? '')), progress, partial)
+  const mesher = solidMesher(pool)
+  const model = await readParasolid(new Uint8Array(bytes as ArrayBuffer), String(name ?? ''))
+  return solidModel(model, mesher, progress, partial)
 }
 
 async function readAutocad(
   { bytes, name }: Record<string, unknown>,
+  pool: BodyPool,
   progress: (message: string, expect?: number) => void,
   partial: OnPartial,
 ) {
   progress('Reading the AutoCAD solids')
-  return solidModel(await readDwg(new Uint8Array(bytes as ArrayBuffer), String(name ?? '')), progress, partial)
+  const mesher = solidMesher(pool)
+  const model = await readDwg(new Uint8Array(bytes as ArrayBuffer), String(name ?? ''))
+  return solidModel(model, mesher, progress, partial)
 }
 
-async function meshSolids(
-  shapes: ParasolidShape[],
-  progress: (message: string, expect?: number) => void,
-  done: (index: number, parts: ModelPart[]) => void,
-  settle: (ahead: number) => void,
-) {
-  const reader = await loadOcct()
-  progress(
-    'Tessellating solids',
-    shapes.reduce((sum, shape) => sum + tessellateMs(shape), 0),
-  )
-  let failed = 0
-  const meshed = shapes.map((): ModelPart[] => [])
-  for (const [i, shape] of cheapestFirst([...shapes.entries()], ([, shape]) => tessellateMs(shape))) {
-    settle(tessellateMs(shape))
-    const content = new TextEncoder().encode(shape.step)
-    const result = reader.ReadStepFile(content, meshParams(content.byteLength))
-    if (!result.success) {
-      failed++
-      continue
+function solidMesher(pool: BodyPool) {
+  pool.warm()
+  const shapes: ParasolidShape[] = []
+  const bodies: Promise<MeshedBody | null>[] = []
+  const add = (more: ParasolidShape[]) => {
+    for (const shape of more) {
+      shapes.push(shape)
+      bodies.push(pool.mesh(solidJob(shape, shape.name), tessellateMs(shape)))
     }
-    failed += unmeshed(result)
-    const look = shape.material ? { material: shape.material, density: shape.density ?? null } : null
-    meshed[i] = partsFromOcct(result, shape.name, appearance(shape)).parts.map((part) => ({
-      ...part,
-      name: shape.name,
-      look,
-    }))
-    done(i, meshed[i])
   }
-  return { meshed, failed }
+  const finish = async (
+    progress: (message: string, expect?: number) => void,
+    done: (index: number, parts: ModelPart[]) => void,
+    settle: () => void,
+  ) => {
+    progress('Tessellating solids', expectedMs(shapes, pool.size))
+    let failed = 0
+    const meshed = shapes.map((): ModelPart[] => [])
+    await gather(
+      bodies,
+      (body, i) => {
+        failed += body?.failed ?? 1
+        if (!body) return
+        const { name, material, density } = shapes[i]
+        const look = material ? { material, density: density ?? null } : null
+        meshed[i] = body.parts.map((part) => ({ ...part, name, look }))
+        done(i, meshed[i])
+      },
+      settle,
+    )
+    return { meshed, failed }
+  }
+  return { shapes, add, finish }
 }
 
 function finishSolid(
@@ -732,9 +782,11 @@ function finishSolid(
 
 async function solidModel(
   model: ParasolidModel,
+  mesher: ReturnType<typeof solidMesher>,
   progress: (message: string, expect?: number) => void,
   partial: OnPartial,
 ) {
+  mesher.add(model.shapes)
   const preview = await savedPreview(model.preview)
   const warnings = [...model.warnings]
   const parts: ModelPart[] = []
@@ -747,7 +799,7 @@ async function solidModel(
       waiting: model.shapes.map(({ name }, key) => ({ key, name })),
     })
     const sender = partialSender(partial, model.shapes.length)
-    const { meshed, failed } = await meshSolids(model.shapes, progress, sender.add, sender.settle)
+    const { meshed, failed } = await mesher.finish(progress, sender.add, sender.settle)
     for (const part of meshed.flat()) {
       root.parts.push(parts.length)
       parts.push(part)
@@ -769,6 +821,7 @@ async function readSldasmFiles({ bytes }: Record<string, unknown>) {
 
 async function readSldasm(
   { bytes, parts: files }: Record<string, unknown>,
+  pool: BodyPool,
   progress: (message: string, expect?: number) => void,
   partial: OnPartial,
 ) {
@@ -791,7 +844,8 @@ async function readSldasm(
   const missing = new Set<string>()
   const inside = new Set<string>()
   const keys = new Map<string, number>()
-  const shapes: ParasolidShape[] = []
+  const mesher = solidMesher(pool)
+  const { shapes } = mesher
   const ranges: [number, number][] = []
   for (const component of components) {
     const key = `${component.file.toLowerCase()}|${component.config}`
@@ -807,7 +861,7 @@ async function readSldasm(
     const model = await readParasolid(new Uint8Array(part), component.file, component.config)
     model.warnings.forEach((warning) => warnings.add(warning))
     ranges.push([shapes.length, shapes.length + model.shapes.length])
-    shapes.push(...model.shapes)
+    mesher.add(model.shapes)
   }
   const rangeOf = (component: SwComponent) => ranges[keys.get(`${component.file.toLowerCase()}|${component.config}`)!]
   const users = shapes.map((): number[] => [])
@@ -829,7 +883,7 @@ async function readSldasm(
     }
   }
   const { meshed, failed } =
-    shapes.length > 0 ? await meshSolids(shapes, progress, arrived, sender.settle) : { meshed: [], failed: 0 }
+    shapes.length > 0 ? await mesher.finish(progress, arrived, sender.settle) : { meshed: [], failed: 0 }
   progress('Placing components')
   const parts: ModelPart[] = []
   const hidden: number[] = []
@@ -911,16 +965,35 @@ async function warm() {
   return { result: null }
 }
 
+type Reader = Parameters<typeof serveWorker>[0][string]
+type PooledReader = (
+  payload: Record<string, unknown>,
+  pool: BodyPool,
+  ...rest: Tail<Parameters<Reader>>
+) => ReturnType<Reader>
+type Tail<T extends unknown[]> = T extends [unknown, ...infer Rest] ? Rest : never
+
+function pooled(read: PooledReader): Reader {
+  return async (payload, ...rest) => {
+    const pool = new BodyPool(payload.workers as number)
+    try {
+      return await read(payload, pool, ...rest)
+    } finally {
+      pool.close()
+    }
+  }
+}
+
 serveWorker({
   warm,
   occt: readOcct,
-  fcstd: readFcstd,
-  fusion: readF3d,
-  fusionHistory: readF3dHistory,
-  parasolid: readXt,
-  sldasm: readSldasm,
+  fcstd: pooled(readFcstd),
+  fusion: pooled(readF3d),
+  fusionHistory: pooled(readF3dHistory),
+  parasolid: pooled(readXt),
+  sldasm: pooled(readSldasm),
   sldasmFiles: readSldasmFiles,
-  dwg: readAutocad,
+  dwg: pooled(readAutocad),
   stl: readStl,
   '3mf': read3mf,
   blend: readBlend,

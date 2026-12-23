@@ -9,6 +9,7 @@ import type { ModelData, ModelHistory, ModelPartial } from './analyze'
 import { mergePartial, type OnPartial } from './partial'
 import { THREEMF_UNSUPPORTED } from './threemf'
 import { OCCT_LIMIT } from './server'
+import { workerCount } from './threads'
 import { resolveReference } from '../cadsource/load'
 
 const VERSION = 19
@@ -176,7 +177,13 @@ async function readModel(
   const model = await client
     .call<ModelData>(
       task,
-      { bytes, parts, ext: file.ext, name: file.name.slice(0, file.name.length - file.ext.length - 1) },
+      {
+        bytes,
+        parts,
+        ext: file.ext,
+        name: file.name.slice(0, file.name.length - file.ext.length - 1),
+        workers: workerCount(),
+      },
       {
         signal: controller.signal,
         onPartial: partial,
@@ -238,7 +245,7 @@ export async function loadModelHistory(
     const history = await lanes.history
       .call<ModelHistory>(
         'fusionHistory',
-        { bytes, name: file.name.slice(0, file.name.length - file.ext.length - 1) },
+        { bytes, name: file.name.slice(0, file.name.length - file.ext.length - 1), workers: workerCount() },
         {
           signal: controller.signal,
           onProgress: (message, expect) => {

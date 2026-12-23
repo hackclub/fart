@@ -103,6 +103,8 @@ export interface FusionHistory {
   warnings: string[]
 }
 
+type OnShape = (key: string, shape: FusionShape) => void
+
 interface Version {
   from: number
   until: number | null
@@ -450,7 +452,13 @@ class Builder {
     private readonly linked: Map<string, LoadedDesign>,
     private readonly top: LoadedDesign,
     private readonly history = false,
+    private readonly onShape?: OnShape,
   ) {}
+
+  private keep(key: string, shape: FusionShape) {
+    this.shapes.set(key, shape)
+    if (shape.step) this.onShape?.(key, shape)
+  }
 
   private async bodies(design: LoadedDesign, blob: string) {
     const key = `${design.name}|${blob}`
@@ -485,7 +493,7 @@ class Builder {
     if (!this.shapes.has(key)) {
       const writer = new StepWriter(FUSION_MILLIMETRES)
       const items = writer.body(body)
-      this.shapes.set(
+      this.keep(
         key,
         items.length
           ? {
@@ -660,7 +668,7 @@ class Builder {
       const writer = new StepWriter(FUSION_MILLIMETRES)
       const items = writer.body(body)
       if (!items.length) return
-      this.shapes.set(key, {
+      this.keep(key, {
         step: writer.write(name, items),
         ...faceCounts(body),
         mesh: null,
@@ -740,7 +748,7 @@ class Builder {
           continue
         }
         const key = `${owner.key}@${version.from}`
-        this.shapes.set(key, {
+        this.keep(key, {
           step: text,
           ...faceCounts(body),
           mesh: null,
@@ -759,7 +767,7 @@ class Builder {
     if (!this.shapes.has(key)) {
       const data = await this.meshData(design, mesh.blob)
       const colours = paint(design, mesh, at.tint, at.finish, material)
-      this.shapes.set(key, {
+      this.keep(key, {
         step: '',
         faces: 0,
         splines: 0,
@@ -1051,11 +1059,12 @@ export async function readFusion(
   bytes: ArrayBuffer,
   name: string,
   onPreview: (png: Uint8Array | null) => Promise<void>,
+  onShape?: OnShape,
 ): Promise<FusionModel> {
   const { top, linked } = await openFusion(bytes, name, async (archive) =>
     onPreview(await preview(activeAsset(archive))),
   )
-  const builder = new Builder(linked, top)
+  const builder = new Builder(linked, top, false, onShape)
   await builder.design(top, ORIGIN)
   return {
     shapes: builder.shapes,
@@ -1072,9 +1081,9 @@ export async function readFusion(
   }
 }
 
-export async function readFusionHistory(bytes: ArrayBuffer, name: string): Promise<FusionHistory> {
+export async function readFusionHistory(bytes: ArrayBuffer, name: string, onShape?: OnShape): Promise<FusionHistory> {
   const { top, linked } = await openFusion(bytes, name)
-  const builder = new Builder(linked, top, true)
+  const builder = new Builder(linked, top, true, onShape)
   await builder.design(top, ORIGIN)
   return { shapes: builder.shapes, instances: builder.instances, finals: builder.finals, warnings: builder.finish() }
 }

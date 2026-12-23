@@ -19,6 +19,7 @@ import {
   type RenderOptions,
 } from './model'
 import type { Selector } from './parts'
+import { limitWorkers } from '../hurt/viewers/model/threads'
 
 // The page FART's server drives in headless Chromium to answer AI agents. It is served only on the server's
 // loopback port and talks to the server there, so it needs no token; the server reads the results over CDP.
@@ -63,6 +64,7 @@ const api = {
     if (loaded?.key === input.key || (status.state === 'loading' && status.message?.startsWith(input.key))) return
     if (loaded) closeModel(loaded)
     loaded = null
+    limitWorkers(2)
     const { source, file } = fileIn(input.snapshot, input.path)
     confirmLargeFile(source, file.path)
     status = { state: 'loading', message: 'Starting' }
