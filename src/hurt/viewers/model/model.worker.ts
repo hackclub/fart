@@ -14,6 +14,7 @@ import { stepFacts } from './stepFacts'
 import { HEADER_BYTES, stepOrigin, type StepOrigin } from './stepHeader'
 import { OCCT_LIMIT } from './server'
 import { readStepInPieces } from './step/split'
+import { buildSearchTree } from './search'
 import { readThreeMf, THREEMF_UNSUPPORTED, threeMfModel } from './threemf'
 import { partialSender, type OnPartial } from './partial'
 import { wireIndices } from './wire'
@@ -1036,4 +1037,5 @@ serveWorker({
   blend: readBlend,
   analyze,
   wire: wireIndices,
+  search: buildSearchTree,
 })

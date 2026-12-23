@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
-import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh'
+import { acceleratedRaycast, type MeshBVH, type SerializedBVH } from 'three-mesh-bvh'
 import modelWorker from './model.worker.ts?worker&url'
 import { WorkerClient } from '../../core/workers'
 import {
@@ -17,6 +17,7 @@ import {
 } from './analyze'
 import { batchLines, batchSurfaces, place, show, type Slot } from './batch'
 import { faceOfTriangle } from './measure'
+import { openSearchTree, searchTree } from './search'
 import { patchCaps, returnStage, takeStage, type Stage } from './stage'
 import { THEME_EVENT, themeColor } from '../../ui/themeColor'
 
@@ -71,6 +72,7 @@ const HOVER_EMISSIVE = 0x2a6158
 const CAP_COLOR = 0xcf8a94
 const SNAP_PX = 12
 const DRAG_PX = 5
+const QUICK_SEARCH = 50_000
 const UNDRAWN_LAYER = 1
 const EDGE_ORDER = -1
 const GRID_ORDER = -2
@@ -135,9 +137,10 @@ export class ModelScene {
   #sketchFrame = 0
   readonly #labels: Label[] = []
   readonly #resize: ResizeObserver
-  readonly #wireWorker = new WorkerClient(modelWorker, 'wireframe builder')
+  readonly #helper = new WorkerClient(modelWorker, 'wireframe builder')
   #wires: Promise<void> | null = null
   #wireFallback = false
+  #indexing: Promise<void> | null = null
   #generation = 0
   #grid: THREE.Object3D | null = null
   #sectionOutline: THREE.LineLoop | null = null
@@ -223,6 +226,7 @@ export class ModelScene {
       this.setUp(model.upAxis)
     }
     if (this.wireframe) this.setWireframe(true)
+    this.#indexing = this.#indexLarge()
   }
 
   arrive(parts: ModelPart[], hidden: Set<number>, upAxis: 'y' | 'z') {
@@ -326,6 +330,23 @@ export class ModelScene {
     this.#batches.push({ surfaces, outlines })
   }
 
+  // The first hover over a part builds its search tree, which on a big mesh would freeze the page.
+  #indexLarge() {
+    const generation = this.#generation
+    const large = [...new Set(this.views.filter((v) => v.part.triangles > QUICK_SEARCH).map((v) => v.mesh.geometry))]
+    if (large.length === 0) return null
+    const index = async (geometry: THREE.BufferGeometry) => {
+      const tree = await this.#helper.call<SerializedBVH>('search', {
+        position: geometry.attributes.position.array,
+        index: geometry.index?.array ?? null,
+      })
+      if (generation === this.#generation) geometry.boundsTree ??= openSearchTree(tree, geometry)
+    }
+    return Promise.allSettled(large.map(index)).then(() => {
+      if (generation === this.#generation) this.#indexing = null
+    })
+  }
+
   clear() {
     for (const { surfaces, outlines } of this.#batches.splice(0))
       for (const batch of [...surfaces, outlines]) batch?.removeFromParent().dispose()
@@ -339,6 +360,7 @@ export class ModelScene {
     this.root.clear()
     this.views.length = 0
     this.#wires = null
+    this.#indexing = null
     this.#generation++
     this.hidden = new Set()
     this.selected = new Set()
@@ -355,7 +377,7 @@ export class ModelScene {
     cancelAnimationFrame(this.#hoverFrame)
     this.#resize.disconnect()
     window.removeEventListener(THEME_EVENT, this.#handleTheme)
-    this.#wireWorker.restart()
+    this.#helper.restart()
     this.clear()
     this.#updateSectionOutline(null)
     for (const material of this.#allMaterials()) {
@@ -645,7 +667,7 @@ export class ModelScene {
     let bestDistance = Infinity
     for (const { view, distance } of this.#underRay(this.#raycaster.ray)) {
       if (distance > bestDistance + this.modelSize * 1e-5) break
-      view.mesh.geometry.boundsTree ??= new MeshBVH(view.mesh.geometry, { indirect: true })
+      view.mesh.geometry.boundsTree ??= searchTree(view.mesh.geometry)
       for (const hit of this.#raycaster.intersectObject(view.mesh, false)) {
         if (clipped && this.#plane.distanceToPoint(hit.point) < 0) continue
         if (hit.distance < bestDistance || (hit.distance === bestDistance && view.id < best!.view.id)) {
@@ -967,7 +989,7 @@ export class ModelScene {
     const views = this.views.filter((view) => !view.wire)
     const geometries = [...new Set(views.map((view) => view.mesh.geometry))]
     try {
-      const indices = await this.#wireWorker.call<(Uint16Array | Uint32Array)[]>('wire', {
+      const indices = await this.#helper.call<(Uint16Array | Uint32Array)[]>('wire', {
         indices: geometries.map((geometry) => geometry.index?.array ?? null),
         counts: geometries.map((geometry) => geometry.attributes.position.count),
       })
@@ -1120,11 +1142,20 @@ export class ModelScene {
     }
     if (event.buttons !== 0 || !this.onHover) return
     cancelAnimationFrame(this.#hoverFrame)
-    this.#hoverFrame = requestAnimationFrame(() => this.onHover?.(this.pick(event.clientX, event.clientY), event))
+    this.#hoverFrame = requestAnimationFrame(() => this.#hover(event))
+  }
+
+  #hover(event: PointerEvent) {
+    if (!this.#indexing) return this.onHover?.(this.pick(event.clientX, event.clientY), event)
+    const waiting = this.#hoverFrame
+    void this.#indexing.then(() => {
+      if (waiting === this.#hoverFrame && !this.#disposed) this.#hover(event)
+    })
   }
 
   #handleLeave = (event: PointerEvent) => {
     cancelAnimationFrame(this.#hoverFrame)
+    this.#hoverFrame = 0
     this.onHover?.(null, event)
   }
 
