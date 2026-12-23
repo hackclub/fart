@@ -173,6 +173,7 @@ function plan(source: FileSource) {
         cpu: !server,
         run: async () => {
           const { canPrepareModel, needsThree, prepareModel } = await import('../viewers/model/load')
+          void import('../viewers/model/stage').then((stage) => stage.prepareStage())
           if (!canPrepareModel(file)) return source.read(file.path)
           return prepareModel(source, file, { lane: 'background' }).catch((error: unknown) =>
             needsThree(error) ? source.read(file.path) : Promise.reject(error),

@@ -1,13 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import * as THREE from 'three'
 import type { ViewerProps } from '../../types'
 import { useLoad } from '../../core/useLoad'
@@ -116,7 +107,7 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
   const [activeJoint, setActiveJoint] = useState<number | null>(null)
   const [drives, setDrives] = useState<Map<number, JointDrive>>(new Map())
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const created = new ModelScene(stage.current!, overlay.current!)
     setScene(created)
     return () => created.dispose()

@@ -3,7 +3,6 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh'
 import modelWorker from './model.worker.ts?worker&url'
 import { WorkerClient } from '../../core/workers'
@@ -16,7 +15,9 @@ import {
   type ModelSketch,
   type PartLook,
 } from './analyze'
+import { batchLines, batchSurfaces, place, show, type Slot } from './batch'
 import { faceOfTriangle } from './measure'
+import { patchCaps, returnStage, takeStage, type Stage } from './stage'
 import { THEME_EVENT, themeColor } from '../../ui/themeColor'
 
 export interface PartView {
@@ -25,6 +26,8 @@ export interface PartView {
   mesh: THREE.Mesh
   edges: THREE.LineSegments | null
   wire: THREE.LineSegments | null
+  surface: Slot | null
+  outline: Slot | null
   base: THREE.Material
   center: THREE.Vector3
   tool?: boolean
@@ -53,7 +56,8 @@ export interface SectionState {
 
 export type ViewName = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'iso'
 
-type SharedGeometry = Map<Float32Array, { geometry: THREE.BufferGeometry; edges: THREE.BufferGeometry | null }>
+type PartGeometry = { geometry: THREE.BufferGeometry; edges: THREE.BufferGeometry | null }
+type SharedGeometry = Map<Float32Array, PartGeometry>
 
 interface Label {
   element: HTMLElement
@@ -67,7 +71,9 @@ const HOVER_EMISSIVE = 0x2a6158
 const CAP_COLOR = 0xcf8a94
 const SNAP_PX = 12
 const DRAG_PX = 5
-const SOLID_HIDDEN_LAYER = 1
+const UNDRAWN_LAYER = 1
+const EDGE_ORDER = -1
+const GRID_ORDER = -2
 const MIN_OPACITY = 0.25
 const MAX_METALNESS = 0.45
 const MIN_ROUGHNESS = 0.3
@@ -99,6 +105,7 @@ export class ModelScene {
   onDrag: ((ray: THREE.Ray, event: PointerEvent) => void) | null = null
   onDragEnd: (() => void) | null = null
 
+  readonly #stage: Stage = takeStage()
   readonly #container: HTMLElement
   readonly #overlay: HTMLElement
   readonly #raycaster = new THREE.Raycaster()
@@ -113,6 +120,7 @@ export class ModelScene {
   readonly #materials = new Map<string, THREE.Material>()
   readonly #edgeMaterial: THREE.LineBasicMaterial
   readonly #measureMaterial = new THREE.LineBasicMaterial({ color: 0xf1c40f, depthTest: false, transparent: true })
+  readonly #batches: { surfaces: THREE.BatchedMesh[]; outlines: THREE.BatchedMesh | null }[] = []
   readonly #overlayGroup = new THREE.Group()
   readonly #jointGroup = new THREE.Group()
   readonly #jointMaterial = new THREE.MeshBasicMaterial({ color: JOINT_COLOR, depthTest: false, transparent: true })
@@ -149,21 +157,13 @@ export class ModelScene {
   constructor(container: HTMLElement, overlay: HTMLElement) {
     this.#container = container
     this.#overlay = overlay
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      preserveDrawingBuffer: false,
-      powerPreference: 'high-performance',
-    })
+    this.renderer = this.#stage.renderer
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-    this.renderer.localClippingEnabled = true
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace
     this.#raycaster.layers.enableAll()
     container.appendChild(this.renderer.domElement)
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer)
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+    this.scene.environment = this.#stage.environment
     this.scene.environmentIntensity = 0.55
-    pmrem.dispose()
     this.scene.background = new THREE.Color(themeColor('--color-ground', '#071d1a'))
     this.scene.add(this.root, this.#overlayGroup, this.#jointGroup)
 
@@ -214,6 +214,8 @@ export class ModelScene {
         shared,
       ),
     )
+    this.#batch(this.views, shared)
+    this.#restyle()
     this.bounds.setFromObject(this.root)
     if (continued) this.#placeViews()
     else {
@@ -258,6 +260,7 @@ export class ModelScene {
     parts.forEach((part, i) =>
       this.#addView(part, first + i, this.#material(part.color, !!part.colors, part.look), shared),
     )
+    this.#batch(this.views.slice(first), shared)
     for (const i of tools) {
       const view = this.views[first + i]
       view.tool = true
@@ -273,7 +276,8 @@ export class ModelScene {
   #addView(part: ModelPart, id: number, base: THREE.Material, shared: SharedGeometry) {
     let geometries = shared.get(part.position)
     if (!geometries) {
-      geometries = { geometry: partGeometry(part), edges: part.edges.points.length > 0 ? edgeGeometry(part) : null }
+      const geometry = partGeometry(part)
+      geometries = { geometry, edges: part.edges.points.length > 0 ? edgeGeometry(part, geometry) : null }
       shared.set(part.position, geometries)
     }
     const mesh = new THREE.Mesh(geometries.geometry, base)
@@ -283,18 +287,48 @@ export class ModelScene {
     mesh.matrixAutoUpdate = false
     if (part.matrix) mesh.matrix.fromArray(part.matrix)
     mesh.matrixWorldNeedsUpdate = true
-    const edges = geometries.edges ? this.#edgeLines(geometries.edges) : null
-    if (edges) mesh.add(edges)
     this.root.add(mesh)
     const center = new THREE.Vector3(
       (part.bounds[0] + part.bounds[3]) / 2,
       (part.bounds[1] + part.bounds[4]) / 2,
       (part.bounds[2] + part.bounds[5]) / 2,
     )
-    this.views.push({ id, part, mesh, edges, wire: null, base, center })
+    this.views.push({ id, part, mesh, edges: null, wire: null, surface: null, outline: null, base, center })
+  }
+
+  #batch(views: PartView[], shared: SharedGeometry) {
+    const surfaces = batchSurfaces(
+      views.map((view) => ({
+        mesh: view.mesh,
+        geometry: view.mesh.geometry,
+        assign: (slot) => (view.surface = slot),
+      })),
+    )
+    const outlined = views.flatMap((view) => {
+      const { edges } = shared.get(view.part.position)!
+      return edges ? [{ view, edges }] : []
+    })
+    const outlines = batchLines(
+      outlined.map(({ view, edges }) => ({
+        mesh: view.mesh,
+        geometry: edges,
+        assign: (slot) => (view.outline = slot),
+      })),
+      this.#edgeMaterial,
+    )
+    for (const { view, edges } of outlined) if (!view.outline) view.mesh.add((view.edges = this.#edgeLines(edges)))
+    if (outlines) {
+      outlines.renderOrder = EDGE_ORDER
+      outlines.visible = this.edgesVisible
+      this.scene.add(outlines)
+    }
+    if (surfaces.length) this.scene.add(...surfaces)
+    this.#batches.push({ surfaces, outlines })
   }
 
   clear() {
+    for (const { surfaces, outlines } of this.#batches.splice(0))
+      for (const batch of [...surfaces, outlines]) batch?.removeFromParent().dispose()
     for (const view of this.views) {
       view.mesh.geometry.dispose()
       view.edges?.geometry.dispose()
@@ -323,15 +357,18 @@ export class ModelScene {
     window.removeEventListener(THEME_EVENT, this.#handleTheme)
     this.#wireWorker.restart()
     this.clear()
-    this.#releaseSharedTextures()
-    for (const material of this.#materials.values()) material.dispose()
-    for (const set of this.#derived.values()) Object.values(set).forEach((m) => m?.dispose())
+    this.#updateSectionOutline(null)
+    for (const material of this.#allMaterials()) {
+      for (const value of Object.values(material)) if (value instanceof THREE.Texture) value.dispose()
+      material.dispose()
+    }
+    this.#snapMarker.geometry.dispose()
+    ;(this.#snapMarker.material as THREE.Material).dispose()
     this.#edgeMaterial.dispose()
     this.#measureMaterial.dispose()
     this.#jointMaterial.dispose()
     this.#sketchMaterial.dispose()
     ;(this.#grid as THREE.GridHelper | null)?.dispose()
-    this.scene.environment?.dispose()
     this.controls.dispose()
     const canvas = this.renderer.domElement
     canvas.removeEventListener('pointerdown', this.#handleDown, { capture: true })
@@ -340,9 +377,7 @@ export class ModelScene {
     canvas.removeEventListener('pointerleave', this.#handleLeave)
     canvas.removeEventListener('pointercancel', this.#handleCancel)
     canvas.removeEventListener('dblclick', this.#handleDoubleClick)
-    this.renderer.dispose()
-    this.renderer.forceContextLoss()
-    canvas.remove()
+    returnStage(this.#stage)
   }
 
   #handleTheme = () => {
@@ -460,8 +495,8 @@ export class ModelScene {
 
   setEdges(on: boolean) {
     this.edgesVisible = on
-    for (const view of this.views) if (view.edges) view.edges.visible = on
-    this.render()
+    for (const { outlines } of this.#batches) if (outlines) outlines.visible = on
+    this.#restyle()
   }
 
   setGrid(on: boolean) {
@@ -486,7 +521,11 @@ export class ModelScene {
   setJoint(joint: { origin: number[]; axis: number[] | null; slide?: number[] | null } | null, pose?: THREE.Matrix4) {
     for (const child of [...this.#jointGroup.children]) {
       this.#jointGroup.remove(child)
-      child.traverse((object) => (object as THREE.Mesh).geometry?.dispose())
+      child.traverse((object) => {
+        const { geometry, material } = object as Partial<THREE.Mesh>
+        geometry?.dispose()
+        if (material !== this.#jointMaterial) (material as THREE.Material | undefined)?.dispose()
+      })
     }
     if (joint) {
       const size = this.modelSize * JOINT_SIZE
@@ -527,6 +566,8 @@ export class ModelScene {
       if (pose) mesh.matrix.multiply(pose)
       if (part.matrix) mesh.matrix.multiply(new THREE.Matrix4().fromArray(part.matrix))
       mesh.updateMatrixWorld(true)
+      place(view.surface, mesh.matrix)
+      place(view.outline, mesh.matrix)
     }
   }
 
@@ -599,20 +640,15 @@ export class ModelScene {
   pick(clientX: number, clientY: number): Hit | null {
     this.ray(clientX, clientY)
     const clipped = this.#clipping.length > 0
+    ;(this.#raycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = !clipped
     let best: Hit | null = null
     let bestDistance = Infinity
-    const sphere = new THREE.Sphere()
-    for (const view of this.views) {
-      if (this.hidden.has(view.id)) continue
-      const geometry = view.mesh.geometry
-      sphere.copy(geometry.boundingSphere!).applyMatrix4(view.mesh.matrixWorld)
-      if (!this.#raycaster.ray.intersectsSphere(sphere)) continue
-      geometry.boundsTree ??= new MeshBVH(geometry, { indirect: true })
-      ;(this.#raycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = !clipped
-      const hits = this.#raycaster.intersectObject(view.mesh, false)
-      for (const hit of hits) {
+    for (const { view, distance } of this.#underRay(this.#raycaster.ray)) {
+      if (distance > bestDistance + this.modelSize * 1e-5) break
+      view.mesh.geometry.boundsTree ??= new MeshBVH(view.mesh.geometry, { indirect: true })
+      for (const hit of this.#raycaster.intersectObject(view.mesh, false)) {
         if (clipped && this.#plane.distanceToPoint(hit.point) < 0) continue
-        if (hit.distance < bestDistance) {
+        if (hit.distance < bestDistance || (hit.distance === bestDistance && view.id < best!.view.id)) {
           bestDistance = hit.distance
           best = { view, point: hit.point.clone(), triangle: hit.faceIndex ?? -1 }
         }
@@ -620,6 +656,26 @@ export class ModelScene {
       }
     }
     return best
+  }
+
+  // Nearest box first, so that the parts behind the first hit never need their search tree built.
+  #underRay(ray: THREE.Ray) {
+    const sphere = new THREE.Sphere()
+    const inverse = new THREE.Matrix4()
+    const local = new THREE.Ray()
+    const entry = new THREE.Vector3()
+    const found: { view: PartView; distance: number }[] = []
+    for (const view of this.views) {
+      if (this.hidden.has(view.id)) continue
+      const { geometry, matrixWorld } = view.mesh
+      if (!ray.intersectsSphere(sphere.copy(geometry.boundingSphere!).applyMatrix4(matrixWorld))) continue
+      local.copy(ray).applyMatrix4(inverse.copy(matrixWorld).invert())
+      const box = geometry.boundingBox!
+      if (box.containsPoint(local.origin)) found.push({ view, distance: 0 })
+      else if (local.intersectBox(box, entry))
+        found.push({ view, distance: entry.applyMatrix4(matrixWorld).distanceTo(ray.origin) })
+    }
+    return found.sort((a, b) => a.distance - b.distance)
   }
 
   snap(hit: Hit, clientX: number, clientY: number): Snap {
@@ -733,15 +789,6 @@ export class ModelScene {
     this.render()
   }
 
-  #releaseSharedTextures() {
-    for (const material of this.#allMaterials()) {
-      const uniforms = (this.renderer.properties.get(material) as { uniforms?: Record<string, { value: unknown }> })
-        .uniforms
-      const lut = uniforms?.dfgLUT?.value
-      if (lut instanceof THREE.Texture) return lut.dispose()
-    }
-  }
-
   #makeControls(camera: THREE.Camera, target?: THREE.Vector3) {
     const controls = new OrbitControls(camera, this.renderer.domElement)
     controls.enableDamping = false
@@ -849,15 +896,7 @@ export class ModelScene {
   }
 
   #patch(material: THREE.Material) {
-    material.onBeforeCompile = (shader) => {
-      shader.uniforms.uCap = this.#capUniform
-      shader.uniforms.uCapColor = this.#capColor
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float uCap;\nuniform vec3 uCapColor;')
-        .replace(/}\s*$/, '  if (uCap > 0.5 && !gl_FrontFacing) gl_FragColor = vec4(uCapColor, 1.0);\n}')
-    }
-    material.customProgramCacheKey = () => 'hurt-cap'
-    return material
+    return patchCaps(material, this.#capUniform, this.#capColor)
   }
 
   #derivedMaterial(base: THREE.Material, kind: 'select' | 'hover' | 'ghost' | 'tool') {
@@ -891,7 +930,11 @@ export class ModelScene {
     for (const view of this.views) {
       const hidden = this.hidden.has(view.id)
       view.mesh.visible = !hidden
-      if (hidden) continue
+      if (hidden) {
+        show(view.surface, false)
+        show(view.outline, false)
+        continue
+      }
       const selected = this.selected.has(view.id)
       const kind = view.tool
         ? 'tool'
@@ -905,12 +948,15 @@ export class ModelScene {
       view.mesh.material = kind ? this.#derivedMaterial(view.base, kind) : view.base
       view.mesh.renderOrder = kind === 'ghost' || kind === 'tool' ? 1 : 0
       const wire = this.wireframe && !!view.wire && kind !== 'ghost'
-      view.mesh.layers.set(wire ? SOLID_HIDDEN_LAYER : 0)
+      const batched = !kind && !this.wireframe && view.surface?.batch.material === view.base
+      show(view.surface, batched)
+      view.mesh.layers.set(wire || batched ? UNDRAWN_LAYER : 0)
       if (view.wire) {
         view.wire.visible = wire
         view.wire.material = view.mesh.material
         view.wire.renderOrder = view.mesh.renderOrder
       }
+      show(view.outline, kind !== 'ghost')
       if (view.edges) view.edges.visible = this.edgesVisible && kind !== 'ghost'
     }
     this.render()
@@ -984,20 +1030,21 @@ export class ModelScene {
     }
     ;(grid.material as THREE.Material).transparent = true
     ;(grid.material as THREE.Material).opacity = 0.6
+    grid.renderOrder = GRID_ORDER
     grid.raycast = () => {}
     grid.visible = visible
     this.#grid = grid
     this.scene.add(grid)
   }
 
-  #updateSectionOutline(section: SectionState) {
+  #updateSectionOutline(section: SectionState | null) {
     if (this.#sectionOutline) {
       this.#overlayGroup.remove(this.#sectionOutline)
       this.#sectionOutline.geometry.dispose()
       ;(this.#sectionOutline.material as THREE.Material).dispose()
       this.#sectionOutline = null
     }
-    if (!section.enabled || this.bounds.isEmpty()) return
+    if (!section?.enabled || this.bounds.isEmpty()) return
     const { min, max } = this.bounds
     const at =
       min.getComponent(section.axis) +
@@ -1094,9 +1141,22 @@ function partGeometry(part: ModelPart) {
   else geometry.computeVertexNormals()
   if (part.colors) geometry.setAttribute('color', new THREE.BufferAttribute(part.colors, 3, true))
   if (part.uv) geometry.setAttribute('uv', new THREE.BufferAttribute(part.uv, 2))
-  geometry.computeBoundingBox()
-  geometry.computeBoundingSphere()
+  if (part.matrix) geometry.computeBoundingBox()
+  else geometry.boundingBox = new THREE.Box3().setFromArray(part.bounds)
+  geometry.boundingSphere = sphereIn(geometry.boundingBox!, part.position)
   return geometry
+}
+
+function sphereIn(box: THREE.Box3, position: Float32Array) {
+  const { x, y, z } = box.getCenter(new THREE.Vector3())
+  let farthest = 0
+  for (let i = 0; i < position.length; i += 3) {
+    const dx = position[i] - x
+    const dy = position[i + 1] - y
+    const dz = position[i + 2] - z
+    farthest = Math.max(farthest, dx * dx + dy * dy + dz * dz)
+  }
+  return new THREE.Sphere(new THREE.Vector3(x, y, z), Math.sqrt(farthest))
 }
 
 function showWireframe(material: THREE.Material | undefined, on: boolean) {
@@ -1112,14 +1172,21 @@ function wireGeometry(geometry: THREE.BufferGeometry, index: Uint16Array | Uint3
   return wire
 }
 
-function edgeGeometry(part: ModelPart) {
+function edgeGeometry(part: ModelPart, bounds: THREE.BufferGeometry) {
   const { points, offsets } = part.edges
-  const indices: number[] = []
+  const count = points.length / 3
+  const indices = new (count > 65535 ? Uint32Array : Uint16Array)((count - offsets.length + 1) * 2)
+  let at = 0
   for (let c = 0; c < offsets.length - 1; c++)
-    for (let i = offsets[c]; i < offsets[c + 1] - 1; i++) indices.push(i, i + 1)
+    for (let i = offsets[c]; i < offsets[c + 1] - 1; i++) {
+      indices[at++] = i
+      indices[at++] = i + 1
+    }
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.BufferAttribute(points, 3))
-  geometry.setIndex(indices)
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1))
+  geometry.boundingBox = bounds.boundingBox
+  geometry.boundingSphere = bounds.boundingSphere
   return geometry
 }
 
