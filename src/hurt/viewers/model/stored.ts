@@ -53,19 +53,22 @@ export async function storedOr(
     return read(signal, notify)
   }
   const reading = new AbortController()
-  const stop = () => reading.abort(signal.reason)
+  const asking = new AbortController()
+  const stop = () => [reading, asking].forEach((controller) => controller.abort(signal.reason))
   signal.addEventListener('abort', stop, { once: true })
   const started = performance.now()
   let hit = false
-  const own = read(reading.signal, (fraction, message) => !hit && notify(fraction, message)).then((model) => {
+  const own = read(reading.signal, notify).then((model) => {
     if (performance.now() - started > WORTH_STORING_MS) void source.prepare?.(file.path).catch(() => undefined)
     return model
   })
+  // A stored model is a few MB, so the file's own download makes way for it at once.
   const onHit = () => {
     hit = true
+    reading.abort()
     notify(null, 'Downloading')
   }
-  const stored = fetchStored(url, reading.signal, onHit).then(async (model) => {
+  const stored = fetchStored(url, asking.signal, onHit).then(async (model) => {
     if (!model) throw new Error('not stored')
     await keep(model)
     return model
@@ -73,9 +76,9 @@ export async function storedOr(
   try {
     return await Promise.any([own, stored])
   } catch {
-    return await own
+    return await (hit && !signal.aborted ? read(signal, notify) : own)
   } finally {
     signal.removeEventListener('abort', stop)
-    reading.abort()
+    stop()
   }
 }
