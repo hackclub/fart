@@ -45,8 +45,10 @@ function read(format: string, content: Uint8Array, params: Params) {
     )
     return { success: true, ...meshes(output) }
   } catch (error) {
-    if ((error as { status?: number }).status === 3) return { success: false, root: {}, meshes: [] }
-    throw error
+    const { status, signal } = error as { status?: number | null; signal?: string | null }
+    if (status === 3) return { success: false, root: {}, meshes: [] }
+    if (status === undefined) throw error
+    throw new Error(`OpenCascade stopped while reading this file (${signal ?? `exit code ${status}`}).`)
   } finally {
     rmSync(input, { force: true })
     rmSync(output, { force: true })
@@ -95,7 +97,37 @@ function meshes(path: string) {
   }
 }
 
+type Read = ReturnType<typeof read>
+
+interface Open {
+  meshes: Read['meshes']
+  again: (linearDeflection: number) => Read['meshes']
+}
+
+const files = new Map<number, Open>()
+
+function open(format: string, content: Uint8Array, params: Params) {
+  const { success, root, meshes } = read(format, content, params)
+  if (!success) return { success }
+  const finer = new Map<number, Read['meshes']>()
+  const again = (linearDeflection: number) => {
+    if (!finer.has(linearDeflection))
+      finer.set(linearDeflection, read(format, content, { ...params, linearDeflection }).meshes)
+    return finer.get(linearDeflection)!
+  }
+  files.set(runs, { meshes, again })
+  return { success, root, names: meshes.map((mesh) => mesh.name), file: runs }
+}
+
+function readMesh(file: number, mesh: number, linearDeflection: number) {
+  const { meshes, again } = files.get(file)!
+  return (linearDeflection > 0 && again(linearDeflection)[mesh]) || meshes[mesh]
+}
+
 export default async () => ({
+  OpenFile: open,
+  ReadMesh: readMesh,
+  CloseFile: (file: number) => void files.delete(file),
   ReadStepFile: (content: Uint8Array, params: Params) => read('step', content, params),
   ReadIgesFile: (content: Uint8Array, params: Params) => read('iges', content, params),
   ReadBrepFile: (content: Uint8Array, params: Params) => read('brep', content, params),
