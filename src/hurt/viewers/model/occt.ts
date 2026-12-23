@@ -198,9 +198,9 @@ const treeOf = (node: OcctNode): ModelNode => ({
 
 // Nodes whose meshes all lack a name, which become one part if each turns out to be a single face.
 function namelessGroups(root: OcctNode, names: string[]) {
-  const groups: { name?: string; ids: number[] }[] = []
+  const groups: { name?: string; ids: number[]; held: Map<number, OcctMesh> }[] = []
   const visit = ({ name, meshes = [], children }: OcctNode) => {
-    if (meshes.length > 1 && meshes.every((id) => !names[id])) groups.push({ name, ids: meshes })
+    if (meshes.length > 1 && meshes.every((id) => !names[id])) groups.push({ name, ids: meshes, held: new Map() })
     children?.forEach(visit)
   }
   visit(root)
@@ -223,8 +223,7 @@ export function readInTurn(
   partial({ root: treeOf(root), total, waiting: names.map((_, key) => ({ key, name: nameOf(key) })) })
   const sender = partialSender(partial, total)
   const groups = namelessGroups(root, names)
-  const grouped = new Set(groups.flatMap(({ ids }) => ids))
-  const held = new Map<number, OcctMesh>()
+  const groupOf = new Map(groups.flatMap((group) => group.ids.map((id) => [id, group])))
   const read = new Map<number, ModelPart>()
   const add = (id: number, input: PartInput | null) => {
     if (!input) return
@@ -233,8 +232,15 @@ export function readInTurn(
     sender.add(id, [part])
     sender.settle()
   }
-  const take = (id: number, mesh: OcctMesh) =>
-    grouped.has(id) ? held.set(id, mesh) : add(id, partInput(mesh, nameOf(id)))
+  const take = (id: number, mesh: OcctMesh) => {
+    const group = groupOf.get(id)
+    if (!group) return add(id, partInput(mesh, nameOf(id)))
+    group.held.set(id, mesh)
+    if (mesh.brep_faces?.length === 1) return
+    group.ids.forEach((other) => groupOf.delete(other))
+    group.held.forEach((other, key) => add(key, partInput(other, nameOf(key))))
+    group.held.clear()
+  }
 
   const missing = names.flatMap((_, id) => {
     const mesh = reader.ReadMesh(file, id, 0)
@@ -251,13 +257,10 @@ export function readInTurn(
   }
 
   const merged = new Map<number, number>()
-  for (const { name, ids } of groups) {
-    const meshes = ids.map((id) => held.get(id)!)
-    if (!meshes.every((mesh) => mesh.brep_faces?.length === 1)) {
-      ids.forEach((id, i) => add(id, partInput(meshes[i], nameOf(id))))
-      continue
-    }
+  for (const { name, ids, held } of groups) {
+    if (!groupOf.has(ids[0])) continue
     const id = total + merged.size
+    const meshes = ids.map((other) => held.get(other)!)
     merged.set(ids[0], id)
     add(id, partInput(mergeMeshes(meshes, name), name || nameOf(id)))
   }
