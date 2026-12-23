@@ -14,3 +14,8 @@ export function browserLimit(ext: string) {
 export function convertsOnServer(file: HurtFile) {
   return OCCT_EXTS.has(file.ext) && file.size > browserLimit(file.ext) && file.size <= SERVER_LIMIT
 }
+
+// The browser manages these, but they take too much memory to read before anyone opens them.
+export function opensOnDemand(file: HurtFile) {
+  return OCCT_EXTS.has(file.ext) && file.size > OCCT_LIMIT && !convertsOnServer(file)
+}

@@ -14,7 +14,7 @@ import { readHead } from './source'
 import { detectEda } from './eda'
 import { isBomHtml, SNIFF_BYTES } from '../viewers/ibom/sniff'
 import { gerberBoards, type GerberBoardSet } from '../viewers/gerber/sets'
-import { convertsOnServer } from '../viewers/model/server'
+import { convertsOnServer, opensOnDemand } from '../viewers/model/server'
 
 export type PrepStatus = 'queued' | 'working' | 'ready' | 'failed'
 
@@ -143,6 +143,7 @@ function plan(source: FileSource) {
       isBackup(file) ||
       SKIP_KINDS.has(file.kind) ||
       file.size === 0 ||
+      opensOnDemand(file) ||
       (!server && (file.size > MAX_FILE_BYTES || file.size > budget))
     )
       continue
