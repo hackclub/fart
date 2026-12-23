@@ -97,13 +97,17 @@ export function meshParams(bytes: number) {
   }
 }
 
-// The reader already hands over its own typed arrays; the copy is only for anything else.
+// The reader already hands over arrays of its own; anything else, such as a view of its memory, is copied.
 function floats(array: ArrayLike<number>) {
-  return array instanceof Float32Array ? array : Float32Array.from(array)
+  return array instanceof Float32Array && ownsBuffer(array) ? array : Float32Array.from(array)
 }
 
 function integers(array: ArrayLike<number>) {
-  return array instanceof Uint32Array ? array : Uint32Array.from(array)
+  return array instanceof Uint32Array && ownsBuffer(array) ? array : Uint32Array.from(array)
+}
+
+function ownsBuffer(array: Float32Array | Uint32Array) {
+  return array.byteLength === array.buffer.byteLength
 }
 
 function faceRanges(faces: { first: number; last: number }[]) {
