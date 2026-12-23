@@ -69,6 +69,8 @@ export interface FileSource {
   label: string
   files: HurtFile[]
   byPath: Map<string, HurtFile>
+  // The git blob id of a file, which names its content whatever the commit or path; undefined when it isn't known.
+  blob?(path: string): string | undefined
   read(path: string, options?: ReadOptions): Promise<ArrayBuffer>
   head?(path: string, length: number, options?: ReadOptions): Promise<Uint8Array>
   rawUrl?(path: string): string
@@ -89,7 +91,7 @@ export interface SnapshotData {
   branch: string | null
   sha: string
   truncated: boolean
-  files: { path: string; size: number; submodule?: boolean }[]
+  files: { path: string; size: number; sha?: string; submodule?: boolean }[]
 }
 
 export interface ShipMark {

@@ -50,7 +50,7 @@ async function readProject(source: FileSource, root: string, options: LoadOption
     }
   }
   await Promise.all(Array.from({ length: PARALLEL }, pull))
-  return files
+  return files.sort((a, b) => (a.name < b.name ? -1 : 1))
 }
 
 // The project's boards in the order boards/boards.lp lists them, then any it doesn't.

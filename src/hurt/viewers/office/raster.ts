@@ -2,6 +2,7 @@ import rasterWorker from './raster.worker.ts?worker&url'
 import type { FileSource, HurtFile, ReadOptions } from '../../types'
 import { cacheGet, cachePut } from '../../core/cache'
 import { isZip, openZip } from '../../core/archive'
+import { contentKey } from '../../core/source'
 import { WorkerClient } from '../../core/workers'
 import type { RasterResult } from './raster.worker'
 import { isPsd, isXcf } from './magic'
@@ -14,7 +15,7 @@ const worker = new WorkerClient(rasterWorker, 'image decoder')
 const pending = new Map<string, Promise<RasterResult>>()
 
 export async function decodeRaster(source: FileSource, file: HurtFile, options: ReadOptions = {}) {
-  const key = `${source.id}|${file.path}|raster`
+  const key = `${await contentKey(source, [file.path])}|raster`
   const cached = await cacheGet<RasterResult>(key)
   if (cached) return cached
   const buffer = await source.read(file.path, options)

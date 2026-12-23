@@ -1,5 +1,6 @@
 import pcbWorker from './pcb.worker.ts?worker&url'
 import { cacheGet, cachePut, sizeOf } from '../core/cache'
+import { sha256 } from '../core/source'
 import { WorkerClient } from '../core/workers'
 import type { Connectivity } from './connect'
 import type { Board, Design } from './model'
@@ -32,21 +33,35 @@ export function readDesign<T extends Design = Design>(
   let job = jobs.get(id) as Promise<T> | undefined
   if (!job) {
     job = (async () => {
-      const cached = await cacheGet<T>(id)
+      const known = await cacheGet<string>(`ref|${id}`)
+      const cached = known && (await cacheGet<T>(known))
       if (cached) return cached
       const payload = await files()
+      const content = crypto.subtle ? `pcb@${VERSION}|${format}|${await contentId(payload, options)}` : id
+      void cachePut(`ref|${id}`, content, content.length * 2)
+      const same = await cacheGet<T>(content)
+      if (same) return same
       const design = await worker.call<T>(
         format,
         { ...options.params, files: payload, title: options.title ?? '' },
         { signal: options.signal, onProgress: options.onProgress },
       )
-      await cachePut(id, design, sizeOf(design))
+      await cachePut(content, design, sizeOf(design))
       return design
     })()
     jobs.set(id, job)
     void job.finally(() => jobs.delete(id)).catch(() => undefined)
   }
   return job
+}
+
+// Names a design by everything the reader is given, so a commit that leaves its files alone finds it again.
+async function contentId(files: DesignFile[], { title = '', params = {} }: { title?: string; params?: object }) {
+  const encoder = new TextEncoder()
+  const digests = await Promise.all(
+    files.map(async (file) => `${file.name}\n${await sha256(file.bytes ?? encoder.encode(file.text ?? ''))}`),
+  )
+  return sha256(encoder.encode(JSON.stringify([title, params, digests])))
 }
 
 const connections = new WeakMap<Board, Promise<Connectivity>>()

@@ -4,6 +4,9 @@ const META = 'meta'
 const DATA = 'data'
 const MAX_DISK_BYTES = 3 * 1024 ** 3
 const TOUCH_AFTER_MS = 10 * 60 * 1000
+// Entries named by a commit rather than by content are of no use once the repository moves on.
+const COMMIT_KEYED = /(^|\|)(gh|gl|cb):[^|]*@[0-9a-f]{40}(\||$)/
+const COMMIT_KEPT_MS = 7 * 24 * 60 * 60 * 1000
 
 interface Meta {
   key: string
@@ -156,8 +159,9 @@ async function prune() {
   let total = 0
   const stale: string[] = []
   for (const meta of metas) {
-    total += meta.size
-    if (total > budget) stale.push(meta.key)
+    const old = COMMIT_KEYED.test(meta.key) && Date.now() - meta.at > COMMIT_KEPT_MS
+    if (!old) total += meta.size
+    if (old || total > budget) stale.push(meta.key)
   }
   if (stale.length === 0) return
   const tx = db.transaction([DATA, META], 'readwrite')

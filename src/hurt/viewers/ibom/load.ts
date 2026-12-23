@@ -1,6 +1,7 @@
 import ibomWorker from './ibom.worker.ts?worker&url'
 import type { FileSource, HurtFile } from '../../types'
 import { cacheGet, cachePut, sizeOf } from '../../core/cache'
+import { contentKey } from '../../core/source'
 import { WorkerClient } from '../../core/workers'
 import type { IbomView } from './view'
 
@@ -11,7 +12,7 @@ const jobs = new Map<string, Promise<IbomView>>()
 export type { IbomPart, IbomView } from './view'
 
 export async function prepareIbom(source: FileSource, file: HurtFile, onProgress?: (message: string) => void) {
-  const key = `ibom@${VERSION}|${source.id}|${file.path}`
+  const key = `ibom@${VERSION}|${await contentKey(source, [file.path])}`
   const cached = await cacheGet<IbomView>(key)
   if (cached) return cached
   let job = jobs.get(key)

@@ -2,6 +2,7 @@ import type * as THREE from 'three'
 import modelWorker from './model.worker.ts?worker&url'
 import type { FileSource, HurtFile } from '../../types'
 import { cacheGet, cachePut, sizeOf } from '../../core/cache'
+import { contentKey } from '../../core/source'
 import { WorkerClient } from '../../core/workers'
 import { formatBytes } from '../../core/format'
 import { importWithThree } from './meshImport'
@@ -44,6 +45,7 @@ const TASKS: Record<string, string> = {
 }
 
 const SOLID_TASKS = new Set(['occt', 'fcstd', 'fusion', 'parasolid', 'sldasm'])
+const SOLIDWORKS_FILE = /^sld(prt|asm)$/
 
 const lanes = {
   interactive: new WorkerClient(modelWorker, 'model reader'),
@@ -70,8 +72,10 @@ export function needsThree(error: unknown) {
   return error instanceof Error && error.message === THREEMF_UNSUPPORTED
 }
 
-function modelKey(source: FileSource, file: HurtFile) {
-  return `model@${VERSION}|${source.id}|${file.path}`
+// An assembly is drawn from the part files around it, so it is only as unchanged as all of them.
+async function modelKey(source: FileSource, file: HurtFile) {
+  const parts = file.ext === 'sldasm' ? source.files.filter((f) => f !== file && SOLIDWORKS_FILE.test(f.ext)) : []
+  return `model@${VERSION}|${await contentKey(source, [file.path, ...parts.map((f) => f.path)])}`
 }
 
 export async function prepareModel(
@@ -83,7 +87,7 @@ export async function prepareModel(
     ...watcher
   }: { lane?: Lane; signal?: AbortSignal; progress?: Progress; partial?: OnPartial } = {},
 ): Promise<ModelData> {
-  const key = modelKey(source, file)
+  const key = await modelKey(source, file)
   const cached = await cacheGet<ModelData>(key)
   if (cached) return cached
 
@@ -237,7 +241,7 @@ export async function loadModelHistory(
   file: HurtFile,
   { signal, progress }: { signal?: AbortSignal; progress?: Progress } = {},
 ): Promise<ModelHistory> {
-  const key = `history@${VERSION}|${source.id}|${file.path}`
+  const key = `history@${VERSION}|${await contentKey(source, [file.path])}`
   const cached = await cacheGet<ModelHistory>(key)
   if (cached) return cached
   return shared(key, signal, { progress }, async (controller, notify) => {

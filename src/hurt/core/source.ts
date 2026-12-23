@@ -58,12 +58,13 @@ export function repoSource(snapshot: SnapshotData): FileSource {
   const files = snapshot.files.filter((f) => !isHiddenPath(f.path)).map((f) => makeFile(f.path, f.size, f.submodule))
   const byPath = new Map(files.map((f) => [f.path, f]))
   const blobSizes = new Map(snapshot.files.map((f) => [f.path, f.size]))
+  const blobs = new Map(snapshot.files.flatMap((f) => (f.sha ? [[f.path, f.sha] as const] : [])))
   const pointers = new Map<string, Pointer>()
   const probes = new Map<string, Promise<Pointer | ArrayBuffer | null>>()
   const host = repoHost(snapshot.repo)
   const site = host.site
   const id = `${host.prefix}:${snapshot.repo}@${snapshot.sha}`
-  const keyOf = (path: string) => `${id}|${path}`
+  const keyOf = (path: string) => (blobs.has(path) ? `git|${blobs.get(path)}` : `${id}|${path}`)
   const raw = (path: string) => host.raw(snapshot.sha, path)
   const media = (path: string) => host.media(snapshot.sha, path)
 
@@ -206,6 +207,7 @@ export function repoSource(snapshot: SnapshotData): FileSource {
     site,
     files,
     byPath,
+    blob: (path) => blobs.get(path),
     rawUrl: (path) => (pointers.has(path) ? media(path) : raw(path)),
     webUrl: (path) => host.blob(snapshot.sha, path),
     treeUrl: (path) => host.tree(snapshot.sha, path),
@@ -215,6 +217,16 @@ export function repoSource(snapshot: SnapshotData): FileSource {
     resolveSizes,
     lfsSize,
   }
+}
+
+// A cache key for what these files hold: it outlives new commits that leave them alone, and changes when any of
+// them does. Without blob ids it is only good for the source's own commit.
+export async function contentKey(source: FileSource, paths: string[]) {
+  const blobs = paths.map((path) => source.blob?.(path))
+  if (blobs.some((blob) => !blob)) return `${source.id}|${paths.join('|')}`
+  if (blobs.length === 1) return `git|${blobs[0]}|${paths[0].split('/').pop()}`
+  const listing = new TextEncoder().encode(paths.map((path, i) => `${blobs[i]} ${path}`).join('\n'))
+  return crypto.subtle ? `set|${await sha256(listing)}` : `${source.id}|${paths.join('|')}`
 }
 
 export async function readHead(source: FileSource, path: string, length: number, options?: ReadOptions) {
@@ -243,6 +255,10 @@ export async function archiveSource(parent: FileSource, path: string, options?: 
       label: path.split('/').pop() ?? path,
       files,
       byPath: new Map(files.map((f) => [f.path, f])),
+      blob: (inner: string) => {
+        const outer = parent.blob?.(path)
+        return outer && `${outer}!${inner}`
+      },
       read: (inner: string) => {
         if (recent?.inner === inner) return recent.bytes
         const entry = entries.get(inner)
@@ -429,7 +445,7 @@ function parsePointer(bytes: ArrayBuffer | Uint8Array): Pointer | null {
   return { size: Number(size), oid: text.match(/^oid sha256:([0-9a-f]{64})$/m)?.[1] ?? null }
 }
 
-async function sha256(bytes: ArrayBuffer) {
+export async function sha256(bytes: BufferSource) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')
 }
