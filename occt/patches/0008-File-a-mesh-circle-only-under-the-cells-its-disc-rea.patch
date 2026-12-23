@@ -1,0 +1,174 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Liam Newbill <98195512+destroyer796@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:11:32 -0500
+Subject: [PATCH] File a mesh circle only under the cells its disc reaches
+
+BRepMesh_CircleTool finds the triangles whose circumcircle holds a new point by
+looking in one cell of a grid. It filed each circle under every cell of its
+bounding box, so on a long modelled thread, whose thin triangles have huge
+circles, each of 84,000 points was tested against 5,300 circles to find 8. More
+than half of the meshing time of such a body went there.
+
+A circle now goes only under the cells its disc reaches, with a margin for
+rounding. A circle that is left out of a cell could never have passed the
+distance test for a point in it, and the order within a cell is unchanged, so
+the mesh is the same. A threaded rod of 78,466 nodes meshes in about half the
+time; ordinary files take as long as before.
+
+diff --git a/src/BRepMesh/BRepMesh_CircleTool.cxx b/src/BRepMesh/BRepMesh_CircleTool.cxx
+index ef812b4..ffbe6ed 100644
+--- a/src/BRepMesh/BRepMesh_CircleTool.cxx
++++ b/src/BRepMesh/BRepMesh_CircleTool.cxx
+@@ -27,7 +27,8 @@ BRepMesh_CircleTool::BRepMesh_CircleTool(const Handle(NCollection_IncAllocator)&
+     : myTolerance(Precision::PConfusion()),
+       myAllocator(theAllocator),
+       myCellFilter(10.0, theAllocator),
+-      mySelector(myTolerance, 64, theAllocator)
++      mySelector(myTolerance, 64, theAllocator),
++      myCellSize(10.0, 10.0)
+ {
+ }
+ 
+@@ -38,12 +39,81 @@ BRepMesh_CircleTool::BRepMesh_CircleTool(const Standard_Integer
+     : myTolerance(Precision::PConfusion()),
+       myAllocator(theAllocator),
+       myCellFilter(10.0, theAllocator),
+-      mySelector(myTolerance, Max(theReservedSize, 64), theAllocator)
++      mySelector(myTolerance, Max(theReservedSize, 64), theAllocator),
++      myCellSize(10.0, 10.0)
+ {
+ }
+ 
+ //=================================================================================================
+ 
++void BRepMesh_CircleTool::addToCells(const Standard_Integer theIndex,
++                                     const gp_XY&           theLocation,
++                                     const Standard_Real    theRadius,
++                                     const gp_XY&           theMin,
++                                     const gp_XY&           theMax)
++{
++  static const Standard_Real THE_MAX_INDEX = 1.e9;
++  static const Standard_Real THE_ROUNDING  = 16. * RealEpsilon();
++
++  Standard_Integer aFirst[2] = {0, 0}, aLast[2] = {0, 0};
++  for (Standard_Integer i = 0; i < 2; ++i)
++  {
++    const Standard_Real aFrom = theMin.Coord(i + 1) / myCellSize.Coord(i + 1);
++    const Standard_Real aTo   = theMax.Coord(i + 1) / myCellSize.Coord(i + 1);
++    if (!(Abs(aFrom) < THE_MAX_INDEX && Abs(aTo) < THE_MAX_INDEX))
++    {
++      myCellFilter.Add(theIndex, theMin, theMax);
++      return;
++    }
++    aFirst[i] = Standard_Integer(aFrom);
++    aLast[i]  = Standard_Integer(aTo);
++  }
++
++  // Walk the direction with fewer cells, and give each strip only the cells the disc reaches there.
++  const Standard_Integer aWalk    = (aLast[0] - aFirst[0] <= aLast[1] - aFirst[1]) ? 0 : 1;
++  const Standard_Integer anAcross = 1 - aWalk;
++  if (aLast[anAcross] - aFirst[anAcross] < 2)
++  {
++    myCellFilter.Add(theIndex, theMin, theMax);
++    return;
++  }
++
++  const Standard_Real aSize    = myCellSize.Coord(aWalk + 1);
++  const Standard_Real aCenter  = theLocation.Coord(aWalk + 1);
++  const Standard_Real aCenterA = theLocation.Coord(anAcross + 1);
++  // As far off as the inspector's own test may be.
++  const Standard_Real aSqRadius =
++    theRadius * theRadius * (1. + THE_ROUNDING) + myTolerance * myTolerance;
++  for (Standard_Integer aCell = aFirst[aWalk]; aCell <= aLast[aWalk]; ++aCell)
++  {
++    // Cell indices are rounded towards zero, so the cell at zero is twice as wide.
++    const Standard_Real aLow  = (aCell > 0 ? aCell : aCell - 1) * aSize;
++    const Standard_Real aHigh = (aCell < 0 ? aCell : aCell + 1) * aSize;
++    const Standard_Real aSlack = THE_ROUNDING * (Abs(aCenter) + Abs(aLow) + aSize);
++    const Standard_Real aGap   = Max(0., Max(aLow - aCenter, aCenter - aHigh) - aSlack);
++    const Standard_Real aSqReach = aSqRadius - aGap * aGap;
++    if (aSqReach < 0.)
++      continue;
++
++    const Standard_Real aReach =
++      Sqrt(aSqReach) + THE_ROUNDING * (Abs(aCenterA) + theRadius + myCellSize.Coord(anAcross + 1));
++    const Standard_Real aFrom = Max(theMin.Coord(anAcross + 1), aCenterA - aReach);
++    const Standard_Real aTo   = Min(theMax.Coord(anAcross + 1), aCenterA + aReach);
++    if (aFrom > aTo)
++      continue;
++
++    const Standard_Real aMiddle = (aCell > 0 ? aCell + 0.5 : aCell < 0 ? aCell - 0.5 : 0.) * aSize;
++    gp_XY aPnt1, aPnt2;
++    aPnt1.SetCoord(aWalk + 1, aMiddle);
++    aPnt2.SetCoord(aWalk + 1, aMiddle);
++    aPnt1.SetCoord(anAcross + 1, aFrom);
++    aPnt2.SetCoord(anAcross + 1, aTo);
++    myCellFilter.Add(theIndex, aPnt1, aPnt2);
++  }
++}
++
++//=================================================================================================
++
+ void BRepMesh_CircleTool::bind(const Standard_Integer theIndex,
+                                const gp_XY&           theLocation,
+                                const Standard_Real    theRadius)
+@@ -56,10 +126,7 @@ void BRepMesh_CircleTool::bind(const Standard_Integer theIndex,
+   Standard_Real aMaxY = Min(theLocation.Y() + theRadius, myFaceMax.Y());
+   Standard_Real aMinY = Max(theLocation.Y() - theRadius, myFaceMin.Y());
+ 
+-  gp_XY aMinPnt(aMinX, aMinY);
+-  gp_XY aMaxPnt(aMaxX, aMaxY);
+-
+-  myCellFilter.Add(theIndex, aMinPnt, aMaxPnt);
++  addToCells(theIndex, theLocation, theRadius, gp_XY(aMinX, aMinY), gp_XY(aMaxX, aMaxY));
+   mySelector.Bind(theIndex, aCirle);
+ }
+ 
+diff --git a/src/BRepMesh/BRepMesh_CircleTool.hxx b/src/BRepMesh/BRepMesh_CircleTool.hxx
+index d604797..83e794b 100644
+--- a/src/BRepMesh/BRepMesh_CircleTool.hxx
++++ b/src/BRepMesh/BRepMesh_CircleTool.hxx
+@@ -50,13 +50,18 @@ public:
+ 
+   //! Sets new size for cell filter.
+   //! @param theSize cell size to be set for X and Y dimensions.
+-  void SetCellSize(const Standard_Real theSize) { myCellFilter.Reset(theSize, myAllocator); }
++  void SetCellSize(const Standard_Real theSize)
++  {
++    myCellSize = gp_XY(theSize, theSize);
++    myCellFilter.Reset(theSize, myAllocator);
++  }
+ 
+   //! Sets new size for cell filter.
+   //! @param theSizeX cell size to be set for X dimension.
+   //! @param theSizeY cell size to be set for Y dimension.
+   void SetCellSize(const Standard_Real theSizeX, const Standard_Real theSizeY)
+   {
++    myCellSize = gp_XY(theSizeX, theSizeY);
+     Standard_Real                     aCellSizeC[2] = {theSizeX, theSizeY};
+     NCollection_Array1<Standard_Real> aCellSize(aCellSizeC[0], 1, 2);
+     myCellFilter.Reset(aCellSize, myAllocator);
+@@ -126,6 +131,15 @@ private:
+             const gp_XY&           theLocation,
+             const Standard_Real    theRadius);
+ 
++  //! Files a circle under the cells its disc reaches, instead of all the cells of its bounding box.
++  //! @param theMin lower corner of the circle's bounding box, clipped to the face.
++  //! @param theMax upper corner of the circle's bounding box, clipped to the face.
++  void addToCells(const Standard_Integer theIndex,
++                  const gp_XY&           theLocation,
++                  const Standard_Real    theRadius,
++                  const gp_XY&           theMin,
++                  const gp_XY&           theMax);
++
+ private:
+   Standard_Real                    myTolerance;
+   Handle(NCollection_IncAllocator) myAllocator;
+@@ -133,6 +147,7 @@ private:
+   BRepMesh_CircleInspector         mySelector;
+   gp_XY                            myFaceMax;
+   gp_XY                            myFaceMin;
++  gp_XY                            myCellSize;
+ };
+ 
+ #endif
