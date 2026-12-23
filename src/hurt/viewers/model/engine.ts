@@ -25,6 +25,7 @@ export interface PartView {
   id: number
   part: ModelPart
   mesh: THREE.Mesh
+  lines: THREE.BufferGeometry | null
   edges: THREE.LineSegments | null
   wire: THREE.LineSegments | null
   surface: Slot | null
@@ -57,7 +58,7 @@ export interface SectionState {
 
 export type ViewName = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'iso'
 
-type PartGeometry = { geometry: THREE.BufferGeometry; edges: THREE.BufferGeometry | null }
+type PartGeometry = { geometry: THREE.BufferGeometry; lines: THREE.BufferGeometry | null }
 type SharedGeometry = Map<Float32Array, PartGeometry>
 
 interface Label {
@@ -217,7 +218,7 @@ export class ModelScene {
         shared,
       ),
     )
-    this.#batch(this.views, shared)
+    this.#batch(this.views)
     this.#restyle()
     this.bounds.setFromObject(this.root)
     if (continued) this.#placeViews()
@@ -263,7 +264,7 @@ export class ModelScene {
     parts.forEach((part, i) =>
       this.#addView(part, first + i, this.#material(part.color, !!part.colors, part.look), shared),
     )
-    this.#batch(this.views.slice(first), shared)
+    this.#batch(this.views.slice(first))
     for (const i of tools) {
       const view = this.views[first + i]
       view.tool = true
@@ -280,7 +281,7 @@ export class ModelScene {
     let geometries = shared.get(part.position)
     if (!geometries) {
       const geometry = partGeometry(part)
-      geometries = { geometry, edges: part.edges.points.length > 0 ? edgeGeometry(part, geometry) : null }
+      geometries = { geometry, lines: part.edges.points.length > 0 ? edgeGeometry(part, geometry) : null }
       shared.set(part.position, geometries)
     }
     const mesh = new THREE.Mesh(geometries.geometry, base)
@@ -296,10 +297,11 @@ export class ModelScene {
       (part.bounds[1] + part.bounds[4]) / 2,
       (part.bounds[2] + part.bounds[5]) / 2,
     )
-    this.views.push({ id, part, mesh, edges: null, wire: null, surface: null, outline: null, base, center })
+    const { lines } = geometries
+    this.views.push({ id, part, mesh, lines, edges: null, wire: null, surface: null, outline: null, base, center })
   }
 
-  #batch(views: PartView[], shared: SharedGeometry) {
+  #batch(views: PartView[]) {
     const surfaces = batchSurfaces(
       views.map((view) => ({
         mesh: view.mesh,
@@ -307,19 +309,12 @@ export class ModelScene {
         assign: (slot) => (view.surface = slot),
       })),
     )
-    const outlined = views.flatMap((view) => {
-      const { edges } = shared.get(view.part.position)!
-      return edges ? [{ view, edges }] : []
-    })
     const outlines = batchLines(
-      outlined.map(({ view, edges }) => ({
-        mesh: view.mesh,
-        geometry: edges,
-        assign: (slot) => (view.outline = slot),
-      })),
+      views.flatMap((view) =>
+        view.lines ? [{ mesh: view.mesh, geometry: view.lines, assign: (slot: Slot) => (view.outline = slot) }] : [],
+      ),
       this.#edgeMaterial,
     )
-    for (const { view, edges } of outlined) if (!view.outline) view.mesh.add((view.edges = this.#edgeLines(edges)))
     if (outlines) {
       outlines.renderOrder = EDGE_ORDER
       outlines.visible = this.edgesVisible
@@ -986,6 +981,7 @@ export class ModelScene {
         view.wire.renderOrder = view.mesh.renderOrder
       }
       show(view.outline, kind !== 'ghost')
+      if (view.lines && !view.outline && !view.edges) view.mesh.add((view.edges = this.#edgeLines(view.lines)))
       if (view.edges) view.edges.visible = this.edgesVisible && kind !== 'ghost'
     }
     this.render()
