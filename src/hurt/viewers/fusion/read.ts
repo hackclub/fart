@@ -85,7 +85,6 @@ export interface FusionInstance {
 export interface FusionModel {
   shapes: Map<string, FusionShape>
   instances: FusionInstance[]
-  preview: Uint8Array | null
   up: 'y' | 'z'
   warnings: string[]
   timeline: string[]
@@ -945,13 +944,15 @@ class Builder {
   }
 }
 
-async function openFusion(bytes: ArrayBuffer, name: string) {
+async function openFusion(bytes: ArrayBuffer, name: string, onTop?: (archive: Archive) => Promise<void>) {
   const archive = openZip(bytes)
   const inner = archive.entries.filter((e) => !e.dir && /\.f3d$/i.test(e.name))
   const linked = new Map<string, LoadedDesign>()
   let top: LoadedDesign | undefined
-  if (inner.length === 0) top = await loadDesign(archive, name)
-  else {
+  if (inner.length === 0) {
+    await onTop?.(archive)
+    top = await loadDesign(archive, name)
+  } else {
     const description = await readJson(archive, 'DesignDescription.json')
     const objects: DesignObject[] = (description?.designDescription?.designGraphs ?? []).flatMap(
       (graph: { designObjects?: DesignObject[] }) => graph.designObjects ?? [],
@@ -963,12 +964,9 @@ async function openFusion(bytes: ArrayBuffer, name: string) {
       if (!isZip(data)) continue
       const object = objects.find((o) => o.relativePath === entry.name)
       const item = object?.lineage?.match(/lineage:([^?]+)/)?.[1]
-      const design = await loadDesign(
-        openZip(data.slice().buffer as ArrayBuffer),
-        object?.displayName ?? entry.name,
-        item ?? null,
-        object?.version ?? null,
-      )
+      const own = openZip(data.slice().buffer as ArrayBuffer)
+      if (!top) await onTop?.(own)
+      const design = await loadDesign(own, object?.displayName ?? entry.name, item ?? null, object?.version ?? null)
       top ??= design
       const revision = object?.metadata?.DesignModelRevisionID
       const asset = await assetId(design.archive)
@@ -1049,14 +1047,19 @@ function jointsOf(top: LoadedDesign, placements: Builder['occurrences']): Fusion
 
 const ORIGIN: Placement = { path: [], matrix: null, visible: true, tint: null, finish: null, appear: null }
 
-export async function readFusion(bytes: ArrayBuffer, name: string): Promise<FusionModel> {
-  const { top, linked } = await openFusion(bytes, name)
+export async function readFusion(
+  bytes: ArrayBuffer,
+  name: string,
+  onPreview: (png: Uint8Array | null) => Promise<void>,
+): Promise<FusionModel> {
+  const { top, linked } = await openFusion(bytes, name, async (archive) =>
+    onPreview(await preview(activeAsset(archive))),
+  )
   const builder = new Builder(linked, top)
   await builder.design(top, ORIGIN)
   return {
     shapes: builder.shapes,
     instances: builder.instances,
-    preview: await preview(top.archive),
     up: top.design?.up ?? 'z',
     warnings: builder.finish(),
     timeline: top.design?.timeline ?? [],

@@ -14,14 +14,16 @@ interface Row {
   part: number | null
   joint: number | null
   folder: boolean
+  waiting: boolean
 }
 
 const ROOT = 'r'
 const ROW_HEIGHT = 22
 const DEFAULT_WIDTH = 200
 const OVERSCAN = 10
+const NONE: string[] = []
 
-function index(model: ModelData, title: string) {
+function index(model: ModelData, title: string, waiting: string[]) {
   const rows = new Map<string, Row>()
   const order: string[] = []
   const partRow = new Map<number, string>()
@@ -37,6 +39,7 @@ function index(model: ModelData, title: string) {
       part: null,
       joint: null,
       folder: false,
+      waiting: false,
       ...extra,
     }
     rows.set(key, row)
@@ -46,6 +49,7 @@ function index(model: ModelData, title: string) {
   }
 
   const addPart = (part: number, key: string, parent: string | null, depth: number, name: string) => {
+    if (part < 0) return add(key, parent, depth, name || waiting[-part - 1], { waiting: true })
     partRow.set(part, key)
     return add(key, parent, depth, name || model.parts[part].name, { part, parts: [part] })
   }
@@ -59,9 +63,10 @@ function index(model: ModelData, title: string) {
       model.joints.forEach((joint, i) => add(`${folder.key}${i}`, folder.key, depth + 2, joint.name, { joint: i }))
     }
     if (node.parts.length > 0) {
-      const folder = add(`${key}.b`, key, depth + 1, 'Bodies', { folder: true, parts: node.parts })
+      const parts = node.parts.filter((part) => part >= 0)
+      const folder = add(`${key}.b`, key, depth + 1, 'Bodies', { folder: true, parts })
       node.parts.forEach((part, i) => addPart(part, `${folder.key}${i}`, folder.key, depth + 2, ''))
-      for (const part of node.parts) row.parts.push(part)
+      for (const part of parts) row.parts.push(part)
     }
     node.children.forEach((child, i) => {
       for (const part of walk(child, `${key}.${i}`, key, depth + 1).parts) row.parts.push(part)
@@ -74,6 +79,7 @@ function index(model: ModelData, title: string) {
 
 export default memo(function AssemblyTree({
   model,
+  waiting = NONE,
   title,
   open,
   onOpen,
@@ -87,6 +93,7 @@ export default memo(function AssemblyTree({
   onFocus,
 }: {
   model: ModelData
+  waiting?: string[]
   title: string
   open: boolean
   onOpen: (open: boolean) => void
@@ -99,7 +106,7 @@ export default memo(function AssemblyTree({
   onVisibility: (parts: number[], visible: boolean) => void
   onFocus: (parts: number[]) => void
 }) {
-  const { rows, order, partRow } = useMemo(() => index(model, title), [model, title])
+  const { rows, order, partRow } = useMemo(() => index(model, title, waiting), [model, title, waiting])
   const [expanded, setExpanded] = useState(() => new Set([ROOT]))
   const [width, setWidth] = useStoredWidth('hurt:model-browser', DEFAULT_WIDTH)
   const [query, setQuery] = useState('')
@@ -201,7 +208,7 @@ export default memo(function AssemblyTree({
               const look = row.part === null ? null : model.parts[row.part].look
               const color = row.part === null ? null : model.parts[row.part].color
               const allHidden = row.parts.length > 0 && row.parts.every((p) => hidden.has(p))
-              const dimmed = allHidden || (joint !== null && !!model.joints?.[joint].suppressed)
+              const dimmed = allHidden || row.waiting || (joint !== null && !!model.joints?.[joint].suppressed)
               const isSelected =
                 joint === null ? row.parts.length > 0 && row.parts.every((p) => selected.has(p)) : joint === activeJoint
               return (

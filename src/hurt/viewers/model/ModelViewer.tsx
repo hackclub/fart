@@ -15,6 +15,7 @@ import { Failure, Loading, ToolButton, ToolDivider, Toolbar } from '../../ui/par
 import HurtIcon from '../../ui/HurtIcon'
 import { formatBytes } from '../../core/format'
 import { loadModel, loadModelHistory } from './load'
+import { matchParts, mergePartial, partialModel } from './partial'
 import { ModelScene, type Hit, type SectionState, type Snap, type ViewName } from './engine'
 import AssemblyTree from './AssemblyTree'
 import Timeline, { drawingTime } from './Timeline'
@@ -32,9 +33,10 @@ import {
   type Entity,
   type Measurement,
 } from './measure'
-import type { ModelData, ModelHistory, ModelUnit, PartLook } from './analyze'
+import type { ModelData, ModelHistory, ModelPartial, ModelPreview, ModelUnit, PartLook } from './analyze'
 import { NoGeometry, SavedPreview } from '../blender/Extras'
 import { useEscape } from '../../ui/useEscape'
+import { markOnce } from '../../core/marks'
 
 type Mode = 'select' | 'measure' | 'hide'
 
@@ -62,9 +64,23 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
   const stage = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLDivElement>(null)
   const [scene, setScene] = useState<ModelScene | null>(null)
-  const state = useLoad(({ signal, progress }) => loadModel(source, file, { signal, progress }), [source.id, file.path])
-  const model = state.status === 'ready' ? state.value.model : null
-  const empty = model?.parts.length === 0
+  const [sent, setSent] = useState<ModelPartial | null>(null)
+  const state = useLoad(
+    ({ signal, progress }) => {
+      setSent(null)
+      const partial = (next: ModelPartial) => {
+        if (!signal.aborted) setSent((earlier) => mergePartial(earlier ?? {}, next))
+      }
+      return loadModel(source, file, { signal, progress, partial })
+    },
+    [source.id, file.path],
+  )
+  const loading = state.status === 'loading'
+  const arriving = useMemo(() => (sent && loading ? partialModel(sent) : null), [sent, loading])
+  const shown = useRef<ModelData | null>(null)
+  const model = state.status === 'ready' ? state.value.model : (arriving?.model ?? null)
+  const complete = state.status === 'ready'
+  const empty = complete && model?.parts.length === 0
 
   const [mode, setMode] = useState<Mode>('select')
   const [hidden, setHidden] = useState<Set<number>>(new Set())
@@ -79,6 +95,7 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
   const [grid, setGrid] = useState(true)
   const [perspective, setPerspective] = useState(false)
   const [up, setUp] = useState<'y' | 'z'>('z')
+  const turned = useRef(false)
   const [section, setSection] = useState<SectionState>(NO_SECTION)
   const explodeInput = useRef<HTMLInputElement>(null)
   const [exploding, setExploding] = useState(false)
@@ -106,28 +123,85 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
   }, [])
 
   useEffect(() => {
-    if (!scene || state.status !== 'ready') return
-    scene.load(state.value.model, state.value.materials)
-    const initial = new Set(state.value.model.hidden)
-    if (initial.size) {
-      scene.setHidden(initial)
-      scene.fit()
+    if (!scene || !arriving) return
+    markOnce('fart:info')
+    const known = shown.current?.parts.length ?? 0
+    const { parts, upAxis } = arriving.model
+    if (!shown.current) setTree(stage.current!.clientWidth > NARROW_STAGE)
+    shown.current = arriving.model
+    if (!turned.current) setUp(upAxis)
+    if (parts.length === known) return
+    const off = (arriving.model.hidden ?? []).filter((id) => id >= known)
+    const next = off.length ? new Set([...handlers.current.hidden, ...off]) : handlers.current.hidden
+    scene.arrive(parts.slice(known), next, turned.current ? scene.upAxis : upAxis)
+    if (off.length) {
+      setHidden(next)
+      setHistory((h) => h.map((earlier) => new Set([...earlier, ...off])))
     }
-    setHidden(initial)
-    setHistory([])
+    requestAnimationFrame(() => markOnce('fart:first'))
+  }, [scene, arriving])
+
+  useEffect(() => {
+    if (!scene || state.status !== 'error' || !shown.current) return
+    setSent(null)
+    shown.current = null
+    scene.clear()
+  }, [scene, state])
+
+  useEffect(() => {
+    if (!scene || state.status !== 'ready') return
+    const { model: loaded, materials } = state.value
+    const before = shown.current?.parts.length ? shown.current : null
+    setSent(null)
+    shown.current = null
+    scene.load(loaded, materials, before !== null)
+    const initial = new Set(loaded.hidden)
+    requestAnimationFrame(() => {
+      markOnce('fart:first')
+      markOnce('fart:final')
+    })
+    if (before) {
+      const matches = matchParts(before.parts, loaded.parts)
+      const carry = (ids: Set<number>) => new Set([...ids].flatMap((id) => (matches.has(id) ? [matches.get(id)!] : [])))
+      const carryHidden = (ids: Set<number>) => {
+        const next = new Set(initial)
+        for (const [id, at] of matches) {
+          if (ids.has(id)) next.add(at)
+          else next.delete(at)
+        }
+        return next
+      }
+      const { hidden: off, selected: chosen } = handlers.current
+      scene.setHidden(carryHidden(off))
+      scene.setSelected(carry(chosen))
+      scene.settle()
+      setHidden(scene.hidden)
+      setSelected(scene.selected)
+      setHistory((h) => h.map(carryHidden))
+      setReveal((id) => (id === null ? null : (matches.get(id) ?? null)))
+      setMeasurements((list) => [...list])
+      if (!turned.current) setUp(loaded.upAxis)
+    } else {
+      if (initial.size) {
+        scene.setHidden(initial)
+        scene.fit()
+      }
+      setHidden(initial)
+      setHistory([])
+      setSelected(new Set())
+      setPending(null)
+      setMeasurements([])
+      setSection(NO_SECTION)
+      scene.setExplode(0)
+      if (explodeInput.current) explodeInput.current.value = '0'
+      setUp(loaded.upAxis)
+      setTree(stage.current!.clientWidth > NARROW_STAGE)
+    }
     setIsolation(null)
-    setSelected(new Set())
-    setPending(null)
-    setMeasurements([])
-    setSection(NO_SECTION)
-    scene.setExplode(0)
-    if (explodeInput.current) explodeInput.current.value = '0'
     setUnitOverride(null)
-    setUp(state.value.model.upAxis)
-    setTree(stage.current!.clientWidth > NARROW_STAGE)
     setActiveJoint(null)
     setDrives(new Map())
-    setStep(state.value.model.timeline ? state.value.model.timeline.steps.length - 1 : null)
+    setStep(loaded.timeline ? loaded.timeline.steps.length - 1 : null)
     setPast(null)
     setPastStatus(null)
   }, [scene, state])
@@ -247,8 +321,8 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
   useEffect(() => scene?.setOrthographic(!perspective), [scene, perspective])
   useEffect(() => scene?.setSection(section), [scene, section])
   useEffect(() => {
-    if (scene && model && scene.upAxis !== up) scene.setUp(up)
-  }, [scene, model, up])
+    if (scene?.views.length && scene.upAxis !== up) scene.setUp(up)
+  }, [scene, up])
 
   const oversized = useMemo(
     () => model?.unit === 'm' && !BLENDER.test(file.ext) && largestSpan(model) > 10,
@@ -293,12 +367,12 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
       setIsolation(null)
       return
     }
-    if (!model || selected.size === 0) return
+    if (!model || !complete || selected.size === 0) return
     const after = new Set([...hidden, ...model.parts.map((_, i) => i).filter((i) => !selected.has(i))])
     setHistory((h) => [...h.slice(-49), hidden])
     setHidden(after)
     setIsolation({ before: hidden, after })
-  }, [model, selected, hidden, isolation, isolated])
+  }, [model, complete, selected, hidden, isolation, isolated])
 
   const undoHide = useCallback(() => {
     setHistory((h) => {
@@ -329,6 +403,8 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
 
   const handlers = useRef({
     mode,
+    hidden,
+    selected,
     hide,
     pending,
     unit,
@@ -339,7 +415,20 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
     drives,
     poses,
   })
-  handlers.current = { mode, hide, pending, unit, jointOwners, armed, activeJoint, joints, drives, poses }
+  handlers.current = {
+    mode,
+    hidden,
+    selected,
+    hide,
+    pending,
+    unit,
+    jointOwners,
+    armed,
+    activeJoint,
+    joints,
+    drives,
+    poses,
+  }
   const drag = useRef<((ray: THREE.Ray) => JointDrive | null) | null>(null)
 
   useEffect(() => {
@@ -472,9 +561,11 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
       <Toolbar
         title={file.name}
         meta={
-          model
-            ? `${model.parts.length} ${model.parts.length === 1 ? 'part' : 'parts'} · ${formatBytes(file.size)}`
-            : formatBytes(file.size)
+          arriving?.total
+            ? `${arriving.model.parts.length} of ${arriving.total} parts · ${formatBytes(file.size)}`
+            : model?.parts.length || complete
+              ? `${model!.parts.length} ${model!.parts.length === 1 ? 'part' : 'parts'}${arriving ? ' so far' : ''} · ${formatBytes(file.size)}`
+              : formatBytes(file.size)
         }
       >
         {!empty && (
@@ -525,7 +616,10 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
               type="button"
               className="hurt-tool hurt-tool--text"
               title="Which axis points up"
-              onClick={() => setUp((u) => (u === 'z' ? 'y' : 'z'))}
+              onClick={() => {
+                turned.current = !complete
+                setUp((u) => (u === 'z' ? 'y' : 'z'))
+              }}
             >
               {up.toUpperCase()} up
             </button>
@@ -548,7 +642,7 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
               label="Isolate selection"
               shortcut="I"
               active={isolated}
-              disabled={!isolated && selected.size === 0}
+              disabled={!complete || (!isolated && selected.size === 0)}
               onClick={isolate}
             />
             <ToolButton
@@ -642,10 +736,16 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
           <div ref={stage} className="hurt-model__canvas" />
           <div ref={overlay} className="hurt-model__overlay" />
           {state.status === 'loading' && (
-            <Loading progress={state.progress} message={state.message ?? 'Loading model'} />
+            <Loading
+              progress={state.progress}
+              message={state.message ?? 'Loading model'}
+              compact={!!arriving?.model.parts.length}
+            >
+              {arriving && <Arriving preview={arriving.preview} model={arriving.model} />}
+            </Loading>
           )}
           {state.status === 'error' && <Failure message={state.error} />}
-          {model && model.parts.length === 0 && <NoGeometry model={model} />}
+          {complete && model && model.parts.length === 0 && <NoGeometry model={model} />}
           {preview && model?.preview && <SavedPreview preview={model.preview} />}
           {model && model.parts.length > 0 && (mode === 'measure' || summary || notes || activeJoint !== null) && (
             <div className="hurt-model__info">
@@ -718,9 +818,10 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
               )}
             </div>
           )}
-          {model && (model.parts.length > 1 || !!joints?.length) && (
+          {model && (model.parts.length > 1 || !!joints?.length || (!!arriving && hasTree(model))) && (
             <AssemblyTree
               model={model}
+              waiting={arriving?.waiting}
               title={file.name}
               open={tree}
               onOpen={setTree}
@@ -740,6 +841,28 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
         )}
       </div>
     </div>
+  )
+}
+
+function hasTree({ root }: ModelData) {
+  return root.children.length > 0 || root.parts.length > 1
+}
+
+function Arriving({ preview, model }: { preview: ModelPreview | null; model: ModelData }) {
+  return (
+    <>
+      {preview && <SavedPreview preview={preview} className="hurt-blend__still" />}
+      {model.parts.length === 0 && !!model.info?.length && (
+        <dl className="hurt-readings hurt-model__facts">
+          {model.info.map((row) => (
+            <div key={row.label} className="hurt-readings__row">
+              <dt>{row.label}</dt>
+              <dd>{row.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </>
   )
 }
 

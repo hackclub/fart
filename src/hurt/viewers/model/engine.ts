@@ -75,6 +75,7 @@ const JOINT_COLOR = 0xf1c40f
 const JOINT_SIZE = 0.06
 const SKETCH_COLOR = 0x6db8f2
 const IDENTITY = new THREE.Matrix4()
+const REFIT = 0.01
 
 export class ModelScene {
   readonly renderer: THREE.WebGLRenderer
@@ -135,6 +136,10 @@ export class ModelScene {
   #snapMarker: THREE.Mesh
   #frame = 0
   #explode = 0
+  #section: SectionState | null = null
+  #gesture = false
+  #moved = false
+  readonly #fitted = new THREE.Box3()
   #pointerDown: { x: number; y: number } | null = null
   #dragging: number | null = null
   #dragMoved = false
@@ -197,9 +202,9 @@ export class ModelScene {
     this.resize()
   }
 
-  load(model: ModelData, materials?: (THREE.Material | null)[]) {
+  load(model: ModelData, materials?: (THREE.Material | null)[], continued = false) {
     this.clear()
-    this.upAxis = model.upAxis
+    if (!continued) this.upAxis = model.upAxis
     const shared: SharedGeometry = new Map()
     model.parts.forEach((part, id) =>
       this.#addView(
@@ -210,8 +215,41 @@ export class ModelScene {
       ),
     )
     this.bounds.setFromObject(this.root)
-    this.setUp(model.upAxis)
+    if (continued) this.#placeViews()
+    else {
+      this.#moved = false
+      this.setUp(model.upAxis)
+    }
     if (this.wireframe) this.setWireframe(true)
+  }
+
+  arrive(parts: ModelPart[], hidden: Set<number>, upAxis: 'y' | 'z') {
+    const first = this.views.length
+    const shared: SharedGeometry = new Map()
+    if (first === 0) this.bounds.makeEmpty()
+    parts.forEach((part, i) => {
+      this.#addView(part, first + i, this.#material(part.color, !!part.colors, part.look), shared)
+      this.bounds.expandByObject(this.views[first + i].mesh)
+    })
+    this.hidden = hidden
+    this.#placeViews()
+    if (first === 0) {
+      this.#moved = false
+      this.setUp(upAxis)
+    } else this.settle()
+    this.#wires = this.wireframe ? (this.#wires ?? Promise.resolve()).then(() => this.#buildWires()) : null
+    this.#restyle()
+  }
+
+  settle() {
+    const box = this.#shownBox()
+    const slack = REFIT * box.getSize(new THREE.Vector3()).length()
+    if (box.min.distanceTo(this.#fitted.min) <= slack && box.max.distanceTo(this.#fitted.max) <= slack) return
+    this.#updateGrid()
+    if (this.#section?.enabled) this.setSection(this.#section)
+    if (this.#moved) this.#syncOrthographic()
+    else this.fit()
+    this.#fitted.copy(box)
   }
 
   append(parts: ModelPart[], tools: number[] = []) {
@@ -338,14 +376,20 @@ export class ModelScene {
     return Math.max(this.bounds.getSize(new THREE.Vector3()).length(), 1e-6)
   }
 
-  fit(ids?: number[]) {
+  #shownBox(ids?: number[]) {
     const box = new THREE.Box3()
     for (const view of this.views) {
       if (this.hidden.has(view.id) || (ids && !ids.includes(view.id))) continue
       box.expandByObject(view.mesh)
     }
-    if (box.isEmpty()) box.copy(this.bounds)
+    return box.isEmpty() ? box.copy(this.bounds) : box
+  }
+
+  fit(ids?: number[]) {
+    const box = this.#shownBox(ids)
     if (box.isEmpty()) return
+    this.#moved = ids !== undefined
+    if (!ids) this.#fitted.copy(box)
     const center = box.getCenter(new THREE.Vector3())
     const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-6)
     const direction = this.camera.position.clone().sub(this.controls.target).normalize()
@@ -520,6 +564,7 @@ export class ModelScene {
 
   setSection(section: SectionState) {
     const wasOn = this.#clipping.length > 0
+    this.#section = section
     if (section.enabled) {
       const min = this.bounds.min.getComponent(section.axis)
       const max = this.bounds.max.getComponent(section.axis)
@@ -703,7 +748,12 @@ export class ModelScene {
     controls.zoomToCursor = true
     controls.screenSpacePanning = true
     if (target) controls.target.copy(target)
-    controls.addEventListener('change', this.render)
+    controls.addEventListener('start', () => (this.#gesture = true))
+    controls.addEventListener('end', () => (this.#gesture = false))
+    controls.addEventListener('change', () => {
+      if (this.#gesture) this.#moved = true
+      this.render()
+    })
     controls.update()
     return controls
   }
@@ -909,6 +959,7 @@ export class ModelScene {
   }
 
   #updateGrid() {
+    const visible = this.#grid?.visible ?? true
     if (this.#grid) {
       this.scene.remove(this.#grid)
       ;(this.#grid as THREE.GridHelper).dispose()
@@ -934,6 +985,7 @@ export class ModelScene {
     ;(grid.material as THREE.Material).transparent = true
     ;(grid.material as THREE.Material).opacity = 0.6
     grid.raycast = () => {}
+    grid.visible = visible
     this.#grid = grid
     this.scene.add(grid)
   }

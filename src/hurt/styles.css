@@ -252,6 +252,20 @@ a.hurt-files__row { text-decoration: none; }
 .hurt-model__canvas canvas { display: block; }
 .hurt-model__overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .hurt-model__stage > .hurt-state { position: absolute; inset: 0; background: color-mix(in srgb, var(--color-ground) 85%, transparent); }
+.hurt-model__stage > .hurt-state--compact {
+  inset: 0.6rem 0.6rem auto auto;
+  gap: 0.4rem;
+  place-content: stretch;
+  justify-items: stretch;
+  width: min(16rem, calc(100% - 8rem));
+  padding: 0.6rem 0.7rem;
+  font-size: 0.75rem;
+  background: color-mix(in srgb, var(--color-ground) 92%, transparent);
+  border: var(--border-hair) solid var(--hurt-line);
+  pointer-events: none;
+}
+.hurt-state--compact .hurt-state__bar, .hurt-state--compact .hurt-blend__still { width: 100%; }
+.hurt-model__facts { width: min(18rem, 60vw); }
 .hurt-model__info {
   position: absolute;
   right: 0.6rem;

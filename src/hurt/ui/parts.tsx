@@ -65,7 +65,17 @@ function remaining(step: LoadStep, progress: number, now: number) {
   return left < 3000 ? 'a few seconds left' : `about ${seconds(left)} left`
 }
 
-export function Loading({ progress, message }: { progress?: number | null; message?: string | null }) {
+export function Loading({
+  progress,
+  message,
+  compact = false,
+  children,
+}: {
+  progress?: number | null
+  message?: string | null
+  compact?: boolean
+  children?: ReactNode
+}) {
   const percent = progress == null ? null : Math.round(Math.min(1, Math.max(0, progress)) * 100)
   const label = message ?? 'Loading'
   const size = useContext(LoadingSize)
@@ -108,7 +118,8 @@ export function Loading({ progress, message }: { progress?: number | null; messa
   const done = steps.current.slice(0, -1)
   const elapsed = clock - steps.current[0].start
   return (
-    <div className="hurt-state" role="status">
+    <div className={compact ? 'hurt-state hurt-state--compact' : 'hurt-state'} role="status">
+      {children}
       <div className={percent == null ? 'hurt-state__bar is-indeterminate' : 'hurt-state__bar'}>
         <span style={percent == null ? undefined : { width: `${percent}%` }} />
       </div>
@@ -123,7 +134,7 @@ export function Loading({ progress, message }: { progress?: number | null; messa
               : ''}
         </span>
       </p>
-      {done.length > 0 && (
+      {!compact && done.length > 0 && (
         <ol className="hurt-state__steps" aria-hidden="true">
           {done.map((s, i) => (
             <li key={i}>
@@ -133,7 +144,7 @@ export function Loading({ progress, message }: { progress?: number | null; messa
           ))}
         </ol>
       )}
-      {elapsed >= ESTIMATE_AFTER * 3 && (
+      {!compact && elapsed >= ESTIMATE_AFTER * 3 && (
         <p className="hurt-state__elapsed" aria-hidden="true">
           {seconds(elapsed)} so far
         </p>

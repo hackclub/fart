@@ -5,7 +5,8 @@ import { cacheGet, cachePut, sizeOf } from '../../core/cache'
 import { WorkerClient } from '../../core/workers'
 import { formatBytes } from '../../core/format'
 import { importWithThree } from './meshImport'
-import type { ModelData, ModelHistory } from './analyze'
+import type { ModelData, ModelHistory, ModelPartial } from './analyze'
+import { mergePartial, type OnPartial } from './partial'
 import { THREEMF_UNSUPPORTED } from './threemf'
 import { OCCT_LIMIT } from './server'
 import { resolveReference } from '../cadsource/load'
@@ -50,12 +51,13 @@ const lanes = {
 type Lane = keyof typeof lanes
 type Progress = (fraction: number | null, message?: string) => void
 
-type Job = { promise: Promise<unknown>; controller: AbortController; holders: number }
+type Job = { promise: Promise<unknown>; controller: AbortController; holders: number; sent: ModelPartial | null }
+type Watcher = { progress?: Progress; partial?: OnPartial }
 
 const jobs = new Map<string, Job>()
 const needsServer = new Set<string>()
 const TOO_BIG = /too (?:large|big) for the (?:in-browser reader|browser)/i
-const watchers = new Map<string, Set<Progress>>()
+const watchers = new Map<string, Set<Watcher>>()
 
 export function canPrepareModel(file: HurtFile) {
   return file.kind === 'model' && file.ext in TASKS
@@ -72,7 +74,11 @@ function modelKey(source: FileSource, file: HurtFile) {
 export async function prepareModel(
   source: FileSource,
   file: HurtFile,
-  { lane = 'interactive', signal, progress }: { lane?: Lane; signal?: AbortSignal; progress?: Progress } = {},
+  {
+    lane = 'interactive',
+    signal,
+    ...watcher
+  }: { lane?: Lane; signal?: AbortSignal; progress?: Progress; partial?: OnPartial } = {},
 ): Promise<ModelData> {
   const key = modelKey(source, file)
   const cached = await cacheGet<ModelData>(key)
@@ -80,13 +86,13 @@ export async function prepareModel(
 
   const convert = TASKS[file.ext] === 'occt' ? source.convert : undefined
   const onServer = () =>
-    shared(`${key}|server`, signal, progress, (controller, notify) =>
-      convertModel(source, file, key, convert!, lanes[lane], controller, notify),
+    shared(`${key}|server`, signal, watcher, (controller, notify, partial) =>
+      convertModel(source, file, key, convert!, lanes[lane], controller, notify, partial),
     )
   if (convert && (file.size > OCCT_LIMIT || needsServer.has(key))) return onServer()
   try {
-    return await shared(key, signal, progress, (controller, notify) =>
-      readModel(source, file, key, lanes[lane], controller, notify),
+    return await shared(key, signal, watcher, (controller, notify, partial) =>
+      readModel(source, file, key, lanes[lane], controller, notify, partial),
     )
   } catch (error) {
     if (TASKS[file.ext] !== 'occt' || !TOO_BIG.test(error instanceof Error ? error.message : '')) throw error
@@ -99,19 +105,23 @@ export async function prepareModel(
 async function shared<T>(
   key: string,
   signal: AbortSignal | undefined,
-  progress: Progress | undefined,
-  start: (controller: AbortController, notify: Progress) => Promise<T>,
+  watcher: Watcher,
+  start: (controller: AbortController, notify: Progress, partial: OnPartial) => Promise<T>,
 ) {
-  if (progress) {
-    const set = watchers.get(key) ?? new Set()
-    set.add(progress)
-    watchers.set(key, set)
-  }
+  const set = watchers.get(key) ?? new Set()
+  set.add(watcher)
+  watchers.set(key, set)
   let job = jobs.get(key)
   if (!job || job.controller.signal.aborted) {
     const controller = new AbortController()
-    const notify: Progress = (fraction, message) => watchers.get(key)?.forEach((watch) => watch(fraction, message))
-    const created: Job = { promise: start(controller, notify), controller, holders: 0 }
+    const notify: Progress = (fraction, message) =>
+      watchers.get(key)?.forEach((watch) => watch.progress?.(fraction, message))
+    const partial: OnPartial = (next) => {
+      created.sent = mergePartial(created.sent ?? {}, next)
+      if (jobs.get(key) === created) watchers.get(key)?.forEach((watch) => watch.partial?.(next))
+    }
+    const created: Job = { promise: Promise.resolve(), controller, holders: 0, sent: null }
+    created.promise = start(controller, notify, partial)
     job = created
     jobs.set(key, created)
     void created.promise
@@ -123,11 +133,12 @@ async function shared<T>(
       .catch(() => undefined)
   }
   const held = job
+  if (held.sent) watcher.partial?.(held.sent)
   held.holders++
   try {
     return (await abortable(held.promise, signal)) as T
   } finally {
-    if (progress) watchers.get(key)?.delete(progress)
+    watchers.get(key)?.delete(watcher)
     if (signal?.aborted && --held.holders === 0) held.controller.abort()
   }
 }
@@ -139,6 +150,7 @@ async function readModel(
   client: WorkerClient,
   controller: AbortController,
   notify: Progress,
+  partial: OnPartial,
 ) {
   const task = TASKS[file.ext]
   if (task === 'occt' && file.size > OCCT_LIMIT) throw tooLarge(file.size)
@@ -164,6 +176,7 @@ async function readModel(
       { bytes, parts, ext: file.ext, name: file.name.slice(0, file.name.length - file.ext.length - 1) },
       {
         signal: controller.signal,
+        onPartial: partial,
         onProgress: (message, expect) => {
           finish()
           if (!expect)
@@ -216,7 +229,7 @@ export async function loadModelHistory(
   const key = `history@${VERSION}|${source.id}|${file.path}`
   const cached = await cacheGet<ModelHistory>(key)
   if (cached) return cached
-  return shared(key, signal, progress, async (controller, notify) => {
+  return shared(key, signal, { progress }, async (controller, notify) => {
     const bytes = await source.read(file.path, { signal: controller.signal })
     let estimate: Estimate | null = null
     const history = await lanes.history
@@ -247,6 +260,7 @@ async function convertModel(
   client: WorkerClient,
   controller: AbortController,
   notify: Progress,
+  partial: OnPartial,
 ) {
   const estimate = estimated(notify, (SERVER_MS_PER_MB * file.size) / 1e6 + SERVER_MS)
   estimate.update('Too big for the browser, so converting it on the server')
@@ -268,7 +282,7 @@ async function convertModel(
         warnings: ['Converted on the server, because it is too big for the in-browser reader.'],
       },
     },
-    { signal: controller.signal, onProgress: (message) => notify(null, message) },
+    { signal: controller.signal, onPartial: partial, onProgress: (message) => notify(null, message) },
   )
   await cachePut(key, model, sizeOf(model))
   return model
@@ -277,7 +291,7 @@ async function convertModel(
 export async function loadModel(
   source: FileSource,
   file: HurtFile,
-  options: { signal: AbortSignal; progress: Progress },
+  options: { signal: AbortSignal; progress: Progress; partial?: OnPartial },
 ): Promise<{ model: ModelData; materials?: (THREE.Material | null)[] }> {
   if (canPrepareModel(file))
     try {

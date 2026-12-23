@@ -6,14 +6,16 @@ import { openZip } from '../../core/archive'
 import { serveWorker, transferablesOf } from '../../core/workers'
 import { readBlend } from '../blender/read'
 import { unescapeXml } from '../cadsource/shared'
-import { readFusion, readFusionHistory, type FusionJoint, type FusionShape } from '../fusion/read'
+import { readFusion, readFusionHistory, type FusionInstance, type FusionJoint, type FusionShape } from '../fusion/read'
 import { readParasolid, type ParasolidModel, type ParasolidShape } from '../parasolid/read'
-import { assemblyComponents } from '../parasolid/assembly'
+import { assemblyComponents, type SwComponent } from '../parasolid/assembly'
 import { solidworksSections } from '../cadsource/solidworks'
 import { readDwg } from '../dwg/read'
 import { hasTessellatedFaces, isFacetedStep, readFacetedStep, readTessellatedStep } from './stepMesh'
+import { stepFacts } from './stepFacts'
 import { stepOrigin, type StepOrigin } from './stepHeader'
 import { readThreeMf, THREEMF_UNSUPPORTED, threeMfModel } from './threemf'
+import { partialSender, type OnPartial } from './partial'
 import { wireIndices } from './wire'
 import {
   analyzePart,
@@ -25,6 +27,7 @@ import {
   type ModelJoint,
   type ModelNode,
   type ModelPart,
+  type ModelPartial,
   type ModelPreview,
   type PartInput,
 } from './analyze'
@@ -78,6 +81,21 @@ function meshParams(bytes: number) {
     linearDeflection: [0.0015, 0.0025, 0.004][coarse],
     angularDeflection: [0.35, 0.45, 0.6][coarse],
   }
+}
+
+function analyzeParts(
+  inputs: PartInput[],
+  partial: OnPartial,
+  outline: Pick<ModelPartial, 'root' | 'upAxis' | 'info'> = {},
+) {
+  partial({ ...outline, total: inputs.length, waiting: inputs.map(({ name }, key) => ({ key, name })) })
+  const sender = partialSender(partial, inputs.length)
+  return inputs.map((input, i) => {
+    const part = analyzePart(input)
+    sender.add(i, [part])
+    sender.settle()
+    return part
+  })
 }
 
 function appearance(shape: { colour: number[] | null; faceColours: (number[] | null)[] }) {
@@ -204,12 +222,20 @@ function exportedFrom(origin: StepOrigin | null | undefined) {
     : undefined
 }
 
-async function readOcct({ bytes, ext }: Record<string, unknown>, progress: (message: string, expect?: number) => void) {
+function outlineOf(origin: StepOrigin | null | undefined): Pick<ModelPartial, 'upAxis' | 'info'> {
+  return { ...(origin && { info: exportedFrom(origin) }), ...(origin?.up && { upAxis: origin.up }) }
+}
+
+async function readOcct(
+  { bytes, ext }: Record<string, unknown>,
+  progress: (message: string, expect?: number) => void,
+  partial: OnPartial,
+) {
   const content = new Uint8Array(bytes as ArrayBuffer)
   const { faceted, origin, expect } = ext === 'step' || ext === 'stp' ? readStepText(content) : {}
   if (faceted) {
     progress('Finding edges')
-    const parts = faceted.map(analyzePart)
+    const parts = analyzeParts(faceted, partial, outlineOf(origin))
     return finishModel(
       parts,
       { name: '', parts: parts.map((_, i) => i), children: [] },
@@ -217,7 +243,13 @@ async function readOcct({ bytes, ext }: Record<string, unknown>, progress: (mess
     )
   }
   progress('Starting the STEP reader')
-  const reader = await loadOcct()
+  const starting = loadOcct()
+  if (ext === 'step' || ext === 'stp') {
+    const facts = stepFacts(content)
+    const outline = outlineOf(origin)
+    partial({ ...outline, ...facts, info: [...(outline.info ?? []), ...facts.info] })
+  }
+  const reader = await starting
   progress('Tessellating solids', expect)
   const read = (params: ReturnType<typeof meshParams>) =>
     ext === 'iges' || ext === 'igs'
@@ -384,9 +416,11 @@ function placedPart(part: ModelPart, matrix: Matrix4): ModelPart {
 
 const IDENTITY = new Matrix4()
 
-async function readFcstd({ bytes }: Record<string, unknown>, progress: (message: string) => void) {
+async function readFcstd({ bytes }: Record<string, unknown>, progress: (message: string) => void, partial: OnPartial) {
   const zip = openZip(bytes as ArrayBuffer)
   const entry = (name: string) => zip.entries.find((e) => e.name === name)
+  const thumbnail = entry('thumbnails/Thumbnail.png')
+  if (thumbnail) partial({ preview: await zip.read(thumbnail).then(savedPreview, () => null) })
   const text = async (name: string) => {
     const found = entry(name)
     return found ? new TextDecoder().decode(await zip.read(found)) : ''
@@ -470,13 +504,24 @@ async function readFcstd({ bytes }: Record<string, unknown>, progress: (message:
       if (object.shape && object.type === 'PartDesign::Body')
         instances.push({ object, matrix: worldOf(object.name), label: object.label })
 
+  partial({
+    upAxis: 'z',
+    total: instances.length,
+    waiting: instances.map(({ label }, key) => ({ key, name: label })),
+    root: {
+      name: '',
+      parts: [],
+      children: instances.map(({ label }, key) => ({ name: label, parts: [key], children: [] })),
+    },
+  })
+  const sender = partialSender(partial, instances.length)
   const reader = await loadOcct()
   const parts: ModelPart[] = []
   const root: ModelNode = { name: '', parts: [], children: [] }
   const shapes = new Map<string, ModelPart[]>()
   const warnings: string[] = []
   let failed = 0
-  for (const { object, matrix, label } of instances) {
+  for (const [at, { object, matrix, label }] of instances.entries()) {
     const file = object.shape ?? object.mesh!
     let shapeParts = shapes.get(file)
     if (!shapeParts) {
@@ -506,10 +551,12 @@ async function readFcstd({ bytes }: Record<string, unknown>, progress: (message:
     const color = colors.get(object.name)
     const opacity = opacities.get(object.name)
     const look = opacity === undefined ? null : { opacity }
-    const indices = shapeParts.map((part) => {
-      parts.push(placedPart({ ...part, name: label, color: part.color ?? color ?? null, look }, matrix))
-      return parts.length - 1
-    })
+    const placed = shapeParts.map((part) =>
+      placedPart({ ...part, name: label, color: part.color ?? color ?? null, look }, matrix),
+    )
+    const indices = placed.map((part) => parts.push(part) - 1)
+    sender.add(at, placed)
+    sender.settle()
     if (indices.length) root.children.push({ name: label, parts: indices, children: [] })
   }
   if (failed > 0) warnings.push(`${failed} shapes could not be turned into triangles and are missing.`)
@@ -558,17 +605,33 @@ async function savedPreview(png: Uint8Array | null): Promise<ModelPreview | null
   }
 }
 
-async function meshShapes(shapes: Map<string, FusionShape>, progress: (message: string, expect?: number) => void) {
+type Arrivals = { done: (key: string, parts: ModelPart[]) => void; settle: (ahead: number) => void }
+
+function cheapestFirst<T>(items: T[], cost: (item: T) => number) {
+  const costs = new Map(items.map((item) => [item, cost(item)]))
+  return [...items].sort((a, b) => costs.get(a)! - costs.get(b)!)
+}
+
+async function meshShapes(
+  shapes: Map<string, FusionShape>,
+  progress: (message: string, expect?: number) => void,
+  arrivals?: Arrivals,
+) {
   const reader = [...shapes.values()].some((shape) => shape.step) ? await loadOcct() : null
   let expect = 0
   for (const shape of shapes.values()) expect += tessellateMs(shape)
   progress('Tessellating solids', expect)
   const meshed = new Map<string, ModelPart[]>()
   let failed = 0
-  for (const [key, shape] of shapes) {
+  const keep = (key: string, parts: ModelPart[]) => {
+    meshed.set(key, parts)
+    arrivals?.done(key, parts)
+  }
+  for (const [key, shape] of cheapestFirst([...shapes], ([, shape]) => tessellateMs(shape))) {
+    arrivals?.settle(tessellateMs(shape))
     if (shape.mesh) {
       const { positions: position, indices: index } = shape.mesh
-      meshed.set(key, [
+      keep(key, [
         analyzePart({ name: '', color: packColor(shape.colour), position, normal: null, index, look: shape.look }),
       ])
       continue
@@ -581,7 +644,7 @@ async function meshShapes(shapes: Map<string, FusionShape>, progress: (message: 
       continue
     }
     failed += unmeshed(result)
-    meshed.set(
+    keep(
       key,
       partsFromOcct(result, undefined, appearance(shape)).parts.map((part) => ({ ...part, look: shape.look })),
     )
@@ -589,10 +652,17 @@ async function meshShapes(shapes: Map<string, FusionShape>, progress: (message: 
   return { meshed, failed }
 }
 
-async function readF3d({ bytes, name }: Record<string, unknown>, progress: (message: string, expect?: number) => void) {
+async function readF3d(
+  { bytes, name }: Record<string, unknown>,
+  progress: (message: string, expect?: number) => void,
+  partial: OnPartial,
+) {
   progress('Reading the Fusion design')
-  const fusion = await readFusion(bytes as ArrayBuffer, String(name ?? ''))
-  const preview = await savedPreview(fusion.preview)
+  let preview: ModelPreview | null = null
+  const fusion = await readFusion(bytes as ArrayBuffer, String(name ?? ''), async (png) => {
+    preview = await savedPreview(png)
+    if (preview) partial({ preview })
+  })
   const warnings = [...fusion.warnings]
   const parts: ModelPart[] = []
   const hidden: number[] = []
@@ -600,38 +670,52 @@ async function readF3d({ bytes, name }: Record<string, unknown>, progress: (mess
   const changed: number[][] = []
   const keys: string[] = []
   const paths: string[][] = []
-  const root: ModelNode = { name: '', parts: [], children: [] }
+  const { root, nodeFor } = treeBuilder()
   if (fusion.instances.length > 0) {
-    const { meshed, failed } = await meshShapes(fusion.shapes, progress)
-    progress('Placing components')
-    const nodes = new Map<string, ModelNode>([['', root]])
-    const nodeFor = (path: string[]) => {
-      let key = ''
-      let node = root
-      for (const label of path) {
-        key += `/${label}`
-        let next = nodes.get(key)
-        if (!next) {
-          next = { name: label, parts: [], children: [] }
-          node.children.push(next)
-          nodes.set(key, next)
+    const placed = new Map<FusionInstance, ModelPart[]>()
+    const copies = new Map<string, [number, FusionInstance][]>()
+    const outline = treeBuilder()
+    fusion.instances.forEach((instance, i) => {
+      const list = copies.get(instance.shape)
+      if (list) list.push([i, instance])
+      else copies.set(instance.shape, [[i, instance]])
+      outline.nodeFor(instance.path).parts.push(i)
+    })
+    partial({
+      root: outline.root,
+      upAxis: fusion.up,
+      total: fusion.instances.length,
+      waiting: fusion.instances.map((instance, key) => ({ key, name: instance.name })),
+      info: counts({
+        Components: new Set(fusion.instances.map((instance) => instance.path.join('/')).filter(Boolean)).size,
+        Bodies: fusion.instances.length,
+        Joints: fusion.joints.length,
+        'Timeline steps': fusion.timeline.length,
+      }),
+    })
+    const sender = partialSender(partial, fusion.instances.length)
+    const { failed } = await meshShapes(fusion.shapes, progress, {
+      settle: sender.settle,
+      done: (shape, bodies) => {
+        for (const [i, instance] of copies.get(shape) ?? []) {
+          const matrix = instance.matrix ? new Matrix4().fromArray(instance.matrix) : IDENTITY
+          const own = bodies.map((part) => placedPart({ ...part, name: instance.name }, matrix))
+          placed.set(instance, own)
+          sender.add(i, own, !instance.visible)
         }
-        node = next
-      }
-      return node
-    }
-    for (const instance of fusion.instances) {
-      const matrix = instance.matrix ? new Matrix4().fromArray(instance.matrix) : IDENTITY
-      for (const part of meshed.get(instance.shape) ?? []) {
+      },
+    })
+    progress('Placing components')
+    for (const instance of fusion.instances)
+      for (const part of placed.get(instance) ?? []) {
         if (!instance.visible) hidden.push(parts.length)
         appear.push(instance.appear)
         changed.push(instance.changed)
         keys.push(instance.shape)
         paths.push(instance.path)
         nodeFor(instance.path).parts.push(parts.length)
-        parts.push(placedPart({ ...part, name: instance.name }, matrix))
+        parts.push(part)
       }
-    }
     if (failed > 0) warnings.push(`${failed} bodies could not be turned into triangles and are missing.`)
   }
   if (parts.length === 0) {
@@ -663,6 +747,31 @@ async function readF3d({ bytes, name }: Record<string, unknown>, progress: (mess
     { unit: 'mm', upAxis: fusion.up, warnings, preview, hidden, timeline, ...(joints.length ? { joints } : {}) },
     null,
   )
+}
+
+function counts(values: Record<string, number>) {
+  return Object.entries(values).flatMap(([label, value]) => (value ? [{ label, value: value.toLocaleString() }] : []))
+}
+
+function treeBuilder() {
+  const root: ModelNode = { name: '', parts: [], children: [] }
+  const nodes = new Map<string, ModelNode>([['', root]])
+  const nodeFor = (path: string[]) => {
+    let key = ''
+    let node = root
+    for (const label of path) {
+      key += `/${label}`
+      let next = nodes.get(key)
+      if (!next) {
+        next = { name: label, parts: [], children: [] }
+        node.children.push(next)
+        nodes.set(key, next)
+      }
+      node = next
+    }
+    return node
+  }
+  return { root, nodeFor }
 }
 
 function fusionJoints(joints: FusionJoint[], paths: string[][]): ModelJoint[] {
@@ -702,41 +811,54 @@ async function readF3dHistory(
   return { result: history, transfer: transferablesOf(history) }
 }
 
-async function readXt({ bytes, name }: Record<string, unknown>, progress: (message: string, expect?: number) => void) {
+async function readXt(
+  { bytes, name }: Record<string, unknown>,
+  progress: (message: string, expect?: number) => void,
+  partial: OnPartial,
+) {
   progress('Reading the Parasolid bodies')
-  return solidModel(await readParasolid(new Uint8Array(bytes as ArrayBuffer), String(name ?? '')), progress)
+  return solidModel(await readParasolid(new Uint8Array(bytes as ArrayBuffer), String(name ?? '')), progress, partial)
 }
 
 async function readAutocad(
   { bytes, name }: Record<string, unknown>,
   progress: (message: string, expect?: number) => void,
+  partial: OnPartial,
 ) {
   progress('Reading the AutoCAD solids')
-  return solidModel(await readDwg(new Uint8Array(bytes as ArrayBuffer), String(name ?? '')), progress)
+  return solidModel(await readDwg(new Uint8Array(bytes as ArrayBuffer), String(name ?? '')), progress, partial)
 }
 
-async function meshSolids(shapes: ParasolidShape[], progress: (message: string, expect?: number) => void) {
+async function meshSolids(
+  shapes: ParasolidShape[],
+  progress: (message: string, expect?: number) => void,
+  done: (index: number, parts: ModelPart[]) => void,
+  settle: (ahead: number) => void,
+) {
   const reader = await loadOcct()
   progress(
     'Tessellating solids',
     shapes.reduce((sum, shape) => sum + tessellateMs(shape), 0),
   )
   let failed = 0
-  const meshed = shapes.map((shape) => {
+  const meshed = shapes.map((): ModelPart[] => [])
+  for (const [i, shape] of cheapestFirst([...shapes.entries()], ([, shape]) => tessellateMs(shape))) {
+    settle(tessellateMs(shape))
     const content = new TextEncoder().encode(shape.step)
     const result = reader.ReadStepFile(content, meshParams(content.byteLength))
     if (!result.success) {
       failed++
-      return []
+      continue
     }
     failed += unmeshed(result)
     const look = shape.material ? { material: shape.material, density: shape.density ?? null } : null
-    return partsFromOcct(result, shape.name, appearance(shape)).parts.map((part) => ({
+    meshed[i] = partsFromOcct(result, shape.name, appearance(shape)).parts.map((part) => ({
       ...part,
       name: shape.name,
       look,
     }))
-  })
+    done(i, meshed[i])
+  }
   return { meshed, failed }
 }
 
@@ -755,13 +877,24 @@ function finishSolid(
   return finishModel(parts, root, { unit: 'mm', upAxis: up, ...rest }, null)
 }
 
-async function solidModel(model: ParasolidModel, progress: (message: string, expect?: number) => void) {
+async function solidModel(
+  model: ParasolidModel,
+  progress: (message: string, expect?: number) => void,
+  partial: OnPartial,
+) {
   const preview = await savedPreview(model.preview)
   const warnings = [...model.warnings]
   const parts: ModelPart[] = []
   const root: ModelNode = { name: '', parts: [], children: [] }
   if (model.shapes.length > 0) {
-    const { meshed, failed } = await meshSolids(model.shapes, progress)
+    partial({
+      preview,
+      upAxis: model.up,
+      total: model.shapes.length,
+      waiting: model.shapes.map(({ name }, key) => ({ key, name })),
+    })
+    const sender = partialSender(partial, model.shapes.length)
+    const { meshed, failed } = await meshSolids(model.shapes, progress, sender.add, sender.settle)
     for (const part of meshed.flat()) {
       root.parts.push(parts.length)
       parts.push(part)
@@ -784,12 +917,23 @@ async function readSldasmFiles({ bytes }: Record<string, unknown>) {
 async function readSldasm(
   { bytes, parts: files }: Record<string, unknown>,
   progress: (message: string, expect?: number) => void,
+  partial: OnPartial,
 ) {
   progress('Reading the assembly')
   const data = new Uint8Array(bytes as ArrayBuffer)
   const available = files as Record<string, ArrayBuffer>
   const components = await assemblyComponents(data)
   const preview = await savedPreview(await solidworksSections(data).read('PreviewPNG'))
+  const outline = treeBuilder()
+  components.forEach((component, key) => outline.nodeFor([...component.path, component.name]).parts.push(key))
+  partial({
+    preview,
+    upAxis: 'y',
+    total: components.length,
+    waiting: components.map(({ name }, key) => ({ key, name })),
+    root: outline.root,
+    info: counts({ Components: components.length }),
+  })
   const warnings = new Set<string>()
   const missing = new Set<string>()
   const inside = new Set<string>()
@@ -812,29 +956,33 @@ async function readSldasm(
     ranges.push([shapes.length, shapes.length + model.shapes.length])
     shapes.push(...model.shapes)
   }
-  const { meshed, failed } = shapes.length > 0 ? await meshSolids(shapes, progress) : { meshed: [], failed: 0 }
+  const rangeOf = (component: SwComponent) => ranges[keys.get(`${component.file.toLowerCase()}|${component.config}`)!]
+  const users = shapes.map((): number[] => [])
+  components.forEach((component, i) => {
+    const [start, end] = rangeOf(component)
+    for (let shape = start; shape < end; shape++) users[shape].push(i)
+  })
+  const sender = partialSender(partial, components.length)
+  const seen = new Set<number>()
+  const arrived = (shape: number, bodies: ModelPart[]) => {
+    for (const i of users[shape]) {
+      const component = components[i]
+      const [start, end] = rangeOf(component)
+      const placed = bodies.map((part) =>
+        placedPart({ ...part, name: end - start > 1 ? part.name : component.name }, component.matrix),
+      )
+      sender.add(i, placed, component.hidden, seen.has(i))
+      if (placed.length) seen.add(i)
+    }
+  }
+  const { meshed, failed } =
+    shapes.length > 0 ? await meshSolids(shapes, progress, arrived, sender.settle) : { meshed: [], failed: 0 }
   progress('Placing components')
   const parts: ModelPart[] = []
   const hidden: number[] = []
-  const root: ModelNode = { name: '', parts: [], children: [] }
-  const nodes = new Map<string, ModelNode>([['', root]])
-  const nodeFor = (path: string[]) => {
-    let key = ''
-    let node = root
-    for (const label of path) {
-      key += `/${label}`
-      let next = nodes.get(key)
-      if (!next) {
-        next = { name: label, parts: [], children: [] }
-        node.children.push(next)
-        nodes.set(key, next)
-      }
-      node = next
-    }
-    return node
-  }
+  const { root, nodeFor } = treeBuilder()
   for (const component of components) {
-    const [start, end] = ranges[keys.get(`${component.file.toLowerCase()}|${component.config}`)!]
+    const [start, end] = rangeOf(component)
     const node = nodeFor([...component.path, component.name])
     const bodies = meshed.slice(start, end).flat()
     for (const part of bodies) {
@@ -879,20 +1027,29 @@ async function readStl({ bytes }: Record<string, unknown>, progress: (message: s
   return finishModel([part], { name: '', parts: [0], children: [] }, { unit: 'unknown', upAxis: 'z', warnings: [] })
 }
 
-async function read3mf({ bytes }: Record<string, unknown>, progress: (message: string) => void) {
+const THREEMF_THUMBNAILS = [/^Metadata\/plate_1\.png$/i, /thumbnail[^/]*\.(?:png|jpe?g)$/i]
+
+async function read3mf({ bytes }: Record<string, unknown>, progress: (message: string) => void, partial: OnPartial) {
   progress('Reading the model')
+  const zip = openZip(bytes as ArrayBuffer)
+  const thumbnail = THREEMF_THUMBNAILS.map((name) => zip.entries.find((e) => name.test(e.name))).find(Boolean)
+  if (thumbnail) partial({ preview: await zip.read(thumbnail).then(savedPreview, () => null) })
   const document = await readThreeMf(bytes as ArrayBuffer)
   if (!document) throw new Error(THREEMF_UNSUPPORTED)
   const { parts, root } = threeMfModel(document)
   progress('Finding edges')
-  return finishModel(parts.map(analyzePart), root, { unit: 'mm', upAxis: 'z', warnings: [] })
+  return finishModel(analyzeParts(parts, partial, { root, upAxis: 'z' }), root, {
+    unit: 'mm',
+    upAxis: 'z',
+    warnings: [],
+  })
 }
 
-async function analyze(payload: Record<string, unknown>, progress: (message: string) => void) {
+async function analyze(payload: Record<string, unknown>, progress: (message: string) => void, partial: OnPartial) {
   progress('Finding edges')
   const inputs = payload.parts as PartInput[]
-  const parts = inputs.map(analyzePart)
   const data = payload.meta as Omit<ModelData, 'parts' | 'root'>
+  const parts = analyzeParts(inputs, partial, { root: payload.root as ModelNode, upAxis: data.upAxis })
   return finishModel(parts, payload.root as ModelNode, data)
 }
 

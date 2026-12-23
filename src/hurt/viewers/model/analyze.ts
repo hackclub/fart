@@ -89,6 +89,16 @@ export interface ModelData {
   joints?: ModelJoint[]
 }
 
+export interface ModelPartial {
+  parts?: { key: number; part: ModelPart; hidden?: boolean }[]
+  waiting?: { key: number; name: string }[]
+  total?: number
+  root?: ModelNode
+  upAxis?: 'y' | 'z'
+  info?: ModelData['info']
+  preview?: ModelPreview | null
+}
+
 export interface ModelSketch {
   segments: Float32Array
   ends: Uint32Array

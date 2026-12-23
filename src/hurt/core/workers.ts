@@ -17,6 +17,7 @@ type Pending = {
   resolve: (value: unknown) => void
   reject: (reason: Error) => void
   onProgress?: (message: string, expect?: number) => void
+  onPartial?: (partial: unknown) => void
 }
 
 export class WorkerClient {
@@ -42,6 +43,7 @@ export class WorkerClient {
     options: {
       transfer?: Transferable[]
       onProgress?: (message: string, expect?: number) => void
+      onPartial?: (partial: never) => void
       signal?: AbortSignal
     } = {},
   ): Promise<T> {
@@ -67,6 +69,7 @@ export class WorkerClient {
           reject(error)
         },
         onProgress: options.onProgress,
+        onPartial: options.onPartial as Pending['onPartial'],
       })
       worker.postMessage({ id, type, ...payload }, options.transfer ?? [])
       this.#watch()
@@ -106,20 +109,22 @@ export class WorkerClient {
         ok?: boolean
         progress?: string
         expect?: number
+        partial?: unknown
         result?: unknown
         error?: string
       }>,
     ) => {
-      const { id, ready, ok, progress, expect, result, error } = event.data
+      const { id, ready, ok, progress, expect, partial, result, error } = event.data
       if (ready) {
         started = true
         return
       }
       const pending = this.#pending.get(id)
       if (!pending) return
-      if (progress === undefined) this.#pending.delete(id)
+      if (progress === undefined && partial === undefined) this.#pending.delete(id)
       this.#watch()
       if (progress !== undefined) return pending.onProgress?.(progress, expect)
+      if (partial !== undefined) return pending.onPartial?.(partial)
       if (ok) pending.resolve(result)
       else pending.reject(new Error(error || `The ${this.name} failed.`))
     }
@@ -142,16 +147,19 @@ export class WorkerClient {
 type Handler = (
   payload: Record<string, unknown>,
   progress: (message: string, expect?: number) => void,
+  partial: (value: unknown, transfer?: Transferable[]) => void,
 ) => Promise<{ result: unknown; transfer?: Transferable[] }>
 
 export function serveWorker(handlers: Record<string, Handler>) {
   self.onmessage = async (event: MessageEvent<{ id: number; type: string } & Record<string, unknown>>) => {
     const { id, type, ...payload } = event.data
     const progress = (message: string, expect?: number) => self.postMessage({ id, progress: message, expect })
+    const partial = (value: unknown, transfer: Transferable[] = []) =>
+      (self as unknown as Worker).postMessage({ id, partial: value }, transfer)
     try {
       const handler = handlers[type]
       if (!handler) throw new Error(`Unknown task ${type}`)
-      const { result, transfer } = await handler(payload, progress)
+      const { result, transfer } = await handler(payload, progress, partial)
       ;(self as unknown as Worker).postMessage({ id, ok: true, result }, transfer ?? [])
     } catch (error) {
       self.postMessage({ id, ok: false, error: readableError(error) })
