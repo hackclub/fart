@@ -24,7 +24,9 @@ export function takeStage() {
   spare = null
   if (stage?.renderer.getContext().isContextLost()) destroy(stage)
   else if (stage) return stage
-  return createStage()
+  const created = createStage()
+  whenIdle(() => compile(created))
+  return created
 }
 
 export function returnStage(stage: Stage) {
@@ -47,10 +49,17 @@ function keep(stage: Stage) {
 
 export function prepareStage() {
   if (stages > 0) return
-  const later = window.requestIdleCallback ?? ((run: () => void) => window.setTimeout(run, 200))
-  later(() => {
-    if (stages === 0) keep(createStage())
+  whenIdle(() => {
+    if (stages > 0) return
+    const stage = createStage()
+    compile(stage)
+    keep(stage)
   })
+}
+
+function whenIdle(run: () => void) {
+  if ('requestIdleCallback' in window) window.requestIdleCallback(run)
+  else setTimeout(run, 200)
 }
 
 function createStage(): Stage {
@@ -69,14 +78,16 @@ function createStage(): Stage {
   const environment = pmrem.fromScene(room, 0.04)
   room.dispose()
   pmrem.dispose()
-  return { renderer, environment, compiled: compile(renderer, environment.texture) }
+  return { renderer, environment, compiled: [] }
 }
 
 // A program is reused when the material settings and the kinds of vertex data match, so these mirror the engine's.
-function compile(renderer: THREE.WebGLRenderer, environment: THREE.Texture) {
+function compile(stage: Stage) {
+  const { renderer, environment } = stage
+  if (renderer.getContext().isContextLost()) return
   const scene = new THREE.Scene()
   const camera = new THREE.PerspectiveCamera()
-  scene.environment = environment
+  scene.environment = environment.texture
   scene.add(camera.add(new THREE.DirectionalLight()))
   const corners = triangle('position')
   const surfaces = [false, true].map((vertexColors) => {
@@ -91,7 +102,7 @@ function compile(renderer: THREE.WebGLRenderer, environment: THREE.Texture) {
   scene.add(new THREE.LineSegments(corners, line), asLines(batchOfOne(corners, line)))
   scene.add(new THREE.LineSegments(triangle('position', 'color'), grid))
   renderer.compile(scene, camera)
-  return [...surfaces, line, grid]
+  stage.compiled = [...surfaces, line, grid]
 }
 
 function triangle(...names: string[]) {
