@@ -146,6 +146,7 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
     setSent(null)
     shown.current = null
     scene.load(loaded, materials, before !== null)
+    scene.prepareHover()
     const initial = new Set(loaded.hidden)
     requestAnimationFrame(() => {
       markOnce('fart:first')

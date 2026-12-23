@@ -471,6 +471,7 @@ function drawLabels(
   })
   boxes.sort((a, b) => b.area - a.area)
   const raycaster = new THREE.Raycaster()
+  raycaster.layers.enableAll()
   const legend: string[] = []
   const placed: { x: number; y: number; w: number }[] = []
   ctx.font = LABEL_FONT

@@ -226,7 +226,6 @@ export class ModelScene {
       this.setUp(model.upAxis)
     }
     if (this.wireframe) this.setWireframe(true)
-    this.#indexing = this.#indexLarge()
   }
 
   arrive(parts: ModelPart[], hidden: Set<number>, upAxis: 'y' | 'z') {
@@ -331,6 +330,10 @@ export class ModelScene {
   }
 
   // The first hover over a part builds its search tree, which on a big mesh would freeze the page.
+  prepareHover() {
+    this.#indexing = this.#indexLarge()
+  }
+
   #indexLarge() {
     const generation = this.#generation
     const large = [...new Set(this.views.filter((v) => v.part.triangles > QUICK_SEARCH).map((v) => v.mesh.geometry))]
@@ -518,7 +521,11 @@ export class ModelScene {
   setEdges(on: boolean) {
     this.edgesVisible = on
     for (const { outlines } of this.#batches) if (outlines) outlines.visible = on
-    this.#restyle()
+    for (const view of this.views) {
+      show(view.outline, !this.hidden.has(view.id))
+      if (view.edges) view.edges.visible = on
+    }
+    this.render()
   }
 
   setGrid(on: boolean) {
