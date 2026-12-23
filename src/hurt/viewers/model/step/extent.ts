@@ -1,9 +1,7 @@
 import { MISSING, bodyText, refsOf, splitArgs, typeFlags, type StepRecords } from './records'
-import { pointReader } from './shapes'
+import { pointReader, type Vector } from './shapes'
 
 const ARC_STEP = Math.PI / 18
-
-type Vector = [number, number, number]
 
 const cross = (a: Vector, b: Vector): Vector => [
   a[1] * b[2] - a[2] * b[1],
@@ -16,11 +14,24 @@ const unit = (a: Vector): Vector => {
   return [a[0] / length, a[1] / length, a[2] / length]
 }
 
+export function frameReader(records: StepRecords) {
+  const point = pointReader(records)
+  const at = (record: number | undefined, other: Vector) =>
+    record === undefined || record === MISSING ? other : point(record)
+  return (placement: number) => {
+    const [location, axis, along] = refsOf(records, placement)
+    const z = unit(at(axis, [0, 0, 1]))
+    let x = unit(at(along, [1, 0, 0]))
+    x = unit(x.map((v, k) => v - dot(x, z) * z[k]) as Vector)
+    return { origin: at(location, [0, 0, 0]), x, y: cross(z, x), z }
+  }
+}
+
 // Points that reach about as far as the shape does, in the file's own units.
 export function extentReader(records: StepRecords) {
   const { types, names } = records
   const point = pointReader(records)
-  const at = (record: number): Vector => (record === MISSING ? [0, 0, 0] : ([...point(record)] as Vector))
+  const frame = frameReader(records)
   const code = (name: string) => names.indexOf(name)
   const edge = code('EDGE_CURVE')
   const vertex = code('VERTEX_POINT')
@@ -32,23 +43,15 @@ export function extentReader(records: StepRecords) {
   )
   const cartesian = code('CARTESIAN_POINT')
 
-  const frame = (placement: number) => {
-    const [location, axis, along] = refsOf(records, placement)
-    const z = axis === undefined || axis === MISSING ? ([0, 0, 1] as Vector) : unit(at(axis))
-    let x = along === undefined || along === MISSING ? ([1, 0, 0] as Vector) : unit(at(along))
-    x = unit(x.map((v, k) => v - dot(x, z) * z[k]) as Vector)
-    return { origin: at(location), x, y: cross(z, x) }
-  }
-
   const arc = (record: number, out: number[]) => {
     const [from, to, ref] = refsOf(records, record)
-    if (ref === undefined || ref === MISSING) return
+    if (ref === undefined || ref === MISSING || from === MISSING || to === MISSING) return
     const curve = wrapped[types[ref]] ? refsOf(records, ref)[0] : ref
     if (curve === undefined || curve === MISSING || !round[types[curve]]) return
     const { origin, x, y } = frame(refsOf(records, curve)[0])
     const [, , a, b = a] = splitArgs(bodyText(records, curve)).map(Number)
     const angle = (v: number) => {
-      const p = at(refsOf(records, v)[0])
+      const p = point(refsOf(records, v)[0])
       const d: Vector = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]]
       return Math.atan2(dot(d, y) / b, dot(d, x) / a)
     }

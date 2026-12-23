@@ -1,4 +1,5 @@
 export const PLACEHOLDER_IDS = 16
+export const PLACEHOLDER_FACE = 9
 const STEPS = 1024
 const DIGIT = 512
 export const MAX_PLACEHOLDERS = DIGIT * DIGIT

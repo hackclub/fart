@@ -1,19 +1,25 @@
 import { analyzePart, type ModelNode, type ModelPart } from '../analyze'
 import { mergeMeshes, occtModule, partInput, type OcctNode, type OcctResult } from '../occt'
 import { partialSender, type OnPartial } from '../partial'
+import { guessSizes } from './assembly'
 import { copyFinder } from './copies'
 import { averageSize, extentReader, growBox } from './extent'
 import { coloursOf, findShapes, Unsplittable, type StepShape } from './outline'
-import type { MeshParams, ShapePlaces, SlotResult } from './piece.worker'
+import type { MeshParams, PieceJob, ShapePlaces, SlotResult } from './piece.worker'
 import { planPieces, writePiece, type Piece } from './pieces'
 import { multiply, scaledMove, type Matrix } from './place'
 import { readPlaceholder } from './placeholder'
 import { PiecePool } from './pool'
+import { LARGE_SOLID, joinGroups, readPalette, splitSolid, writeGroup, writePalette, type GroupFaces } from './faces'
 import { readRecords, type StepRecords } from './records'
 import { shapeWalker, type ShapeRecords } from './shapes'
 
 const FACETED = new Set(['FACETED_BREP', 'POLY_LOOP'])
 const TRIES = 64
+const LEAST_WORKERS = 3
+const WALK_ALLOWANCE = 40
+const GUESS_ERROR = 0.005
+const SMALLEST_DEFLECTION = 1e-7
 
 export interface SplitModel {
   parts: ModelPart[]
@@ -30,9 +36,17 @@ interface Slot {
   root: number
 }
 
-function poolSize() {
-  const memory = (navigator as { deviceMemory?: number }).deviceMemory ?? 8
-  return Math.max(1, Math.min(navigator.hardwareConcurrency - 1, memory >= 8 ? 8 : memory >= 4 ? 4 : 2))
+function poolSize(background: boolean) {
+  const memory = (navigator as { deviceMemory?: number }).deviceMemory ?? 6
+  return Math.max(
+    1,
+    Math.min(navigator.hardwareConcurrency - 1, memory >= 8 ? 8 : memory >= 6 ? 6 : memory >= 4 ? 4 : 2),
+  )
+}
+
+function deflection(average: number, { linearDeflection }: MeshParams) {
+  const value = average * linearDeflection
+  return value < SMALLEST_DEFLECTION ? 1 : value
 }
 
 function readShapes(records: StepRecords) {
@@ -169,6 +183,34 @@ function joinParts(outline: OcctResult, found: Map<number, SlotResult>, groups: 
   return { parts, root, failed, total }
 }
 
+// Meshes one solid by groups of its faces. Gives null for a solid that isn't cut out for it.
+function largeSolids(
+  records: StepRecords,
+  shapes: StepShape[],
+  faceStyles: Map<number, number[]>,
+  pool: PiecePool,
+  jobFor: (file: Uint8Array, average: number) => PieceJob,
+) {
+  if (pool.size < LEAST_WORKERS) return async () => null
+  const walk = shapeWalker(records, new Map(), coloursOf(records), WALK_ALLOWANCE)
+  return async (index: number, average: number) => {
+    const shape = shapes[index]
+    const solid = splitSolid(records, shape, walk)
+    if (!solid) return null
+    const palette = writePalette(records, solid, shape.context, faceStyles, walk)
+    const painted = palette.looks > 0 ? pool.run<OcctResult>({ type: 'read', ...jobFor(palette.file, average) }) : null
+    const groups = solid.groups.map((group) =>
+      pool.run<GroupFaces>(() => ({
+        type: 'faces',
+        ...jobFor(writeGroup(records, shape, solid, group, walk), average),
+      })),
+    )
+    const [colours, ...results] = await Promise.all([painted, ...groups])
+    const looks = colours && readPalette(colours)
+    return joinGroups(solid, results, (face) => looks?.get(palette.lookOf[face]) ?? null)
+  }
+}
+
 const treeOf = (node: OcctNode): ModelNode => ({
   name: node.name ?? '',
   parts: node.meshes ?? [],
@@ -182,23 +224,49 @@ export async function readStepInPieces(
   params: MeshParams,
   fineRatio: number,
   partial: OnPartial,
+  background: boolean,
 ): Promise<SplitModel | null> {
   const module = await occtModule()
   const records = readRecords(content)
   if (records.names.some((name) => FACETED.has(name))) return null
-  const { shapes, shells, write, walked, points, size } = readShapes(records)
+  const { shapes, shells, faceStyles, write, walked, points, size } = readShapes(records)
   if (shapes.length === 0) return null
 
-  const pool = new PiecePool(poolSize(), module)
-  const absolute = { ...params, linearDeflectionType: 'absolute_value' }
+  const pool = new PiecePool(poolSize(background), module)
   try {
-    const outlined = pool.run<OcctResult>('read', {
+    const outlined = pool.run<OcctResult>({
+      type: 'read',
       file: write(size),
-      params: { ...absolute, linearDeflection: size * 1000 },
+      params: { ...params, linearDeflectionType: 'absolute_value', linearDeflection: size * 1000 },
       fine: 0,
     })
+    const guess = guessSizes(records, shapes, points)
     const { sources, copies } = findCopies(records, walked)
     const pieces = planPieces(walked, sources)
+    const jobFor = (file: Uint8Array, average: number) => ({
+      file,
+      params: { ...params, linearDeflectionType: 'absolute_value', linearDeflection: deflection(average, params) },
+      fine: average * fineRatio,
+    })
+    const largeSolid = largeSolids(records, shapes, faceStyles, pool, jobFor)
+    const mesh = async (piece: Piece, average: number) => {
+      const [shape] = piece.shapes
+      if (piece.bytes > LARGE_SOLID && piece.shapes.length === 1) {
+        const meshes = await largeSolid(shape, average).catch(() => null)
+        if (meshes) return pool.run<SlotResult[]>({ type: 'place', shape, meshes }, true)
+      }
+      return pool.run<SlotResult[]>(() => ({
+        type: 'mesh',
+        ...jobFor(writePiece(records, shapes, walked, piece), average),
+      }))
+    }
+    const early = pieces.map((piece) => {
+      const average = guess?.get(piece.shapes[0])
+      if (!average) return null
+      const results = mesh(piece, average)
+      results.catch(() => null)
+      return { average, results }
+    })
     const outline = await outlined
     const slots = readSlots(outline, shells, size)
     const sizes = sizesOf(slots, points)
@@ -214,17 +282,13 @@ export async function readStepInPieces(
     })
     const sender = partialSender(partial, slots.length)
     const found = new Map<number, SlotResult>()
-    const meshPiece = async (piece: Piece): Promise<void> => {
+    const meshPiece = async (piece: Piece, started: (typeof early)[number]): Promise<void> => {
       const own = piece.shapes.flatMap((shape) => places.get(shape)?.places ?? [])
       if (own.length === 0) return
       const average = sizes.get(slots[own[0].slot].root) ?? 0
       try {
-        const results = await pool.run<SlotResult[]>('mesh', {
-          file: writePiece(records, shapes, walked, piece),
-          params: { ...absolute, linearDeflection: average * params.linearDeflection },
-          fine: average * fineRatio,
-        })
-        for (const result of results) {
+        const close = started && Math.abs(started.average / average - 1) < GUESS_ERROR
+        for (const result of await (close ? started.results : mesh(piece, average))) {
           found.set(result.slot, result)
           const parts = result.parts.flatMap((part) => (part ? [{ ...part, name: nameOf(result.slot) }] : []))
           if (parts.length) sender.add(result.slot, parts)
@@ -232,11 +296,13 @@ export async function readStepInPieces(
         sender.settle()
       } catch (error) {
         if (piece.shapes.length > 1)
-          await Promise.all(piece.shapes.map((shape) => meshPiece({ shapes: [shape], bytes: walked[shape].bytes })))
+          await Promise.all(
+            piece.shapes.map((shape) => meshPiece({ shapes: [shape], bytes: walked[shape].bytes }, null)),
+          )
         else for (const { slot } of own) found.set(slot, { slot, failed: 1, parts: [null], meshes: null })
       }
     }
-    await Promise.all(pieces.map(meshPiece))
+    await Promise.all(pieces.map((piece, i) => meshPiece(piece, early[i])))
     const model = joinParts(outline, found, groups)
     return model
   } finally {

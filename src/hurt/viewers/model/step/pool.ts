@@ -1,12 +1,12 @@
 import pieceWorker from './piece.worker.ts?worker&url'
-import { startWorker } from '../../../core/workers'
-import type { PieceJob, PieceReply, ShapePlaces } from './piece.worker'
+import { startWorker, transferablesOf } from '../../../core/workers'
+import type { PieceReply, PieceTask, ShapePlaces } from './piece.worker'
 
 const HEAP_LIMIT = 700e6
 
 interface Job {
   id: number
-  message: { type: 'read' | 'mesh' } & PieceJob
+  task: PieceTask | (() => PieceTask)
   resolve: (result: unknown) => void
   reject: (error: Error) => void
 }
@@ -26,15 +26,15 @@ export class PiecePool {
   #closed = false
 
   constructor(
-    private readonly size: number,
+    readonly size: number,
     private readonly module: WebAssembly.Module,
   ) {}
 
-  run<T>(type: 'read' | 'mesh', job: PieceJob, first = false) {
+  run<T>(task: PieceTask | (() => PieceTask), first = false) {
     return new Promise<T>((resolve, reject) => {
-      const entry: Job = { id: ++this.#nextId, message: { type, ...job }, resolve: resolve as Job['resolve'], reject }
-      if (first) this.#queue.unshift(entry)
-      else this.#queue.push(entry)
+      const job: Job = { id: ++this.#nextId, task, resolve: resolve as Job['resolve'], reject }
+      if (first) this.#queue.unshift(job)
+      else this.#queue.push(job)
       this.#next()
     })
   }
@@ -56,10 +56,10 @@ export class PiecePool {
       const seat = active.find((seat) => !seat.busy) ?? (active.length < this.size ? this.#open() : null)
       if (!seat) return
       const job = this.#queue.shift()!
+      const task = typeof job.task === 'function' ? job.task() : job.task
       seat.busy = true
       seat.jobs.set(job.id, job)
-      const { file } = job.message
-      seat.worker.postMessage({ id: job.id, ...job.message }, [file.buffer as ArrayBuffer])
+      seat.worker.postMessage({ ...task, id: job.id }, transferablesOf(task))
     }
   }
 

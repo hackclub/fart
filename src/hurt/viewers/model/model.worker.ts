@@ -12,6 +12,7 @@ import { readDwg } from '../dwg/read'
 import { hasTessellatedFaces, isFacetedStep, readFacetedStep, readTessellatedStep } from './stepMesh'
 import { stepFacts } from './stepFacts'
 import { HEADER_BYTES, stepOrigin, type StepOrigin } from './stepHeader'
+import { OCCT_LIMIT } from './server'
 import { readStepInPieces } from './step/split'
 import { readThreeMf, THREEMF_UNSUPPORTED, threeMfModel } from './threemf'
 import { partialSender, type OnPartial } from './partial'
@@ -110,6 +111,7 @@ const OCCT_FORMATS: Record<string, OcctFormat> = {
 
 async function readSplit(
   content: Uint8Array,
+  background: boolean,
   progress: (message: string, expect?: number) => void,
   partial: OnPartial,
 ) {
@@ -117,13 +119,15 @@ async function readSplit(
   const origin = stepOrigin(new TextDecoder().decode(content.subarray(0, HEADER_BYTES)))
   progress('Tessellating solids')
   partial(outlineOf(origin))
-  const split = await readStepInPieces(content, meshParams(content.byteLength), RETRY_DEFLECTION, partial).catch(
-    (error) => {
-      console.warn('[hurt] Reading this STEP file whole, because it could not be read in pieces.', error)
-      return null
-    },
-  )
-  if (!split || split.parts.length === 0) return null
+  const params = meshParams(content.byteLength)
+  const split = await readStepInPieces(content, params, RETRY_DEFLECTION, partial, background).catch((error) => {
+    console.warn('[hurt] This STEP file could not be read in pieces.', error)
+    return null
+  })
+  if (!split || split.parts.length === 0) {
+    if (content.byteLength > OCCT_LIMIT) throw new Error('This model is too large for the in-browser reader.')
+    return null
+  }
   const { parts, root, failed, total } = split
   return finishModel(parts, root, {
     unit: 'mm',
@@ -137,12 +141,13 @@ const failedWarnings = (failed: number, total: number) =>
   failed > 0 ? [`${failed} of ${total} shapes could not be turned into triangles and are missing.`] : []
 
 async function readOcct(
-  { bytes, ext }: Record<string, unknown>,
+  { bytes, ext, background }: Record<string, unknown>,
   progress: (message: string, expect?: number) => void,
   partial: OnPartial,
 ) {
   const content = new Uint8Array(bytes as ArrayBuffer)
-  const split = ext === 'step' || ext === 'stp' ? await readSplit(content, progress, partial) : null
+  const split =
+    ext === 'step' || ext === 'stp' ? await readSplit(content, Boolean(background), progress, partial) : null
   if (split) return split
   const { faceted, origin, expect } = ext === 'step' || ext === 'stp' ? readStepText(content) : {}
   if (faceted) {

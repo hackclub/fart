@@ -67,7 +67,7 @@ export function copyFinder(records: StepRecords) {
     if (!found) {
       const points = [...shape.records].filter((record) => types[record] === cartesian).map(point)
       const distances = points.map((p) => length(minus(p, points[0])))
-      found = [Math.max(0, ...distances.slice(0, 1e5)), distances.reduce((sum, d) => sum + d, 0)]
+      found = [distances.reduce((most, d) => Math.max(most, d), 0), distances.reduce((sum, d) => sum + d, 0)]
       reaches.set(shape, found)
     }
     return found

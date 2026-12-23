@@ -53,12 +53,13 @@ function styledRefs(records: StepRecords, style: number) {
 
 const refsIn = (text: string) => text.split('#').length - 1
 
-export const coloursOf = (records: StepRecords) => (style: number) => [...styledRefs(records, style).styles]
+export const coloursOf = (records: StepRecords) => (style: number) =>
+  [...styledRefs(records, style).styles].filter((ref) => ref !== MISSING)
 
-export function styleRecord(records: StepRecords, style: number) {
+export function styleRecord(records: StepRecords, style: number, target?: number) {
   const { styles, item } = styledRefs(records, style)
   const list = [...styles].filter((ref) => ref !== MISSING).map((ref) => `#${records.ids[ref]}`)
-  return `#${records.ids[style]}=STYLED_ITEM('',(${list}),#${records.ids[item]});\n`
+  return `#${records.ids[style]}=STYLED_ITEM('',(${list}),#${target ?? records.ids[item]});\n`
 }
 
 export function findShapes(records: StepRecords) {

@@ -1,6 +1,7 @@
 import { readableError, transferablesOf } from '../../../core/workers'
 import { analyzePart, type ModelPart } from '../analyze'
 import { isUnmeshed, partInput, startOcct, type Occt, type OcctMesh, type OcctResult } from '../occt'
+import { readGroup } from './faces'
 import { placedMesh, type Matrix } from './place'
 
 export interface MeshParams {
@@ -37,10 +38,16 @@ export interface SlotResult {
   meshes: OcctMesh[] | null
 }
 
+// read gives what OpenCascade made of the file, mesh the finished parts of its shapes, faces the triangles of a group of
+// faces, and place the finished parts of a shape whose groups have been joined.
+export type PieceTask =
+  | ({ type: 'read' | 'mesh' | 'faces' } & PieceJob)
+  | { type: 'place'; shape: number; meshes: OcctMesh[] }
+
 export type PieceRequest =
   | { type: 'start'; module: WebAssembly.Module }
   | { type: 'places'; places: ShapePlaces[] }
-  | ({ type: 'read' | 'mesh'; id: number } & PieceJob)
+  | (PieceTask & { id: number })
 
 export type PieceReply =
   | { type: 'free'; heap: number }
@@ -82,19 +89,15 @@ async function meshPiece(job: PieceJob) {
   return result
 }
 
-function slotResults(result: OcctResult, places: Map<number, ShapePlaces>): SlotResult[] {
-  return (result.root.children ?? []).flatMap(({ name, meshes: ids = [] }) => {
-    const shape = places.get(Number(name))
-    if (!shape) return []
-    if (shape.shells > 1 && ids.length !== shape.shells) throw new Error('A shell is missing.')
-    const all = ids.map((id) => result.meshes[id])
-    return shape.places.map(({ slot, shell, matrix, color }) => {
-      const own = shape.shells > 1 ? [all[shell]] : all
-      const meshes = own.map((mesh) => ({ ...placedMesh(mesh, matrix), name: '', color }))
-      const failed = own.filter(isUnmeshed).length
-      if (shape.raw) return { slot, failed, parts: [], meshes: meshes.map(copied) }
-      return { slot, failed, parts: meshes.map(analyzed), meshes: null }
-    })
+function placedParts(shape: ShapePlaces | undefined, all: OcctMesh[]): SlotResult[] {
+  if (!shape) return []
+  if (shape.shells > 1 && all.length !== shape.shells) throw new Error('A shell is missing.')
+  return shape.places.map(({ slot, shell, matrix, color }) => {
+    const own = shape.shells > 1 ? [all[shell]] : all
+    const meshes = own.map((mesh) => ({ ...placedMesh(mesh, matrix), name: '', color }))
+    const failed = own.filter(isUnmeshed).length
+    if (shape.raw) return { slot, failed, parts: [], meshes: meshes.map(copied) }
+    return { slot, failed, parts: meshes.map(analyzed), meshes: null }
   })
 }
 
@@ -112,6 +115,21 @@ function analyzed(mesh: OcctMesh) {
   return input && analyzePart(input)
 }
 
+async function run(task: PieceTask): Promise<unknown> {
+  if (task.type === 'place') return placedParts((await placed).get(task.shape), task.meshes)
+  if (task.type === 'read') return read(task)
+  if (task.type === 'faces') return readGroup(await read(task))
+  const { root, meshes } = await meshPiece(task)
+  await free()
+  const places = await placed
+  return (root.children ?? []).flatMap(({ name, meshes: ids = [] }) =>
+    placedParts(
+      places.get(Number(name)),
+      ids.map((id) => meshes[id]),
+    ),
+  )
+}
+
 self.onmessage = async ({ data }: MessageEvent<PieceRequest>) => {
   if (data.type === 'start') {
     module = data.module
@@ -120,12 +138,10 @@ self.onmessage = async ({ data }: MessageEvent<PieceRequest>) => {
   }
   if (data.type === 'places') return give(new Map(data.places.map((places) => [places.shape, places])))
   try {
-    const result = data.type === 'read' ? await read(data) : await meshPiece(data)
-    await free()
-    const reply = data.type === 'read' ? result : slotResults(result, await placed)
-    send({ type: 'done', id: data.id, result: reply }, transferablesOf(reply))
+    const result = await run(data)
+    send({ type: 'done', id: data.id, result }, transferablesOf(result))
   } catch (error) {
     send({ type: 'failed', id: data.id, error: readableError(error) })
-    await free()
   }
+  await free()
 }

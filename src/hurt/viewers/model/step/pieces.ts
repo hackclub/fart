@@ -26,15 +26,47 @@ export function planPieces(shapes: { bytes: number }[], wanted: number[], target
   return pieces
 }
 
+export const PIECE_PRODUCT_IDS = 6
+
+export interface PieceStart {
+  product: number
+  definition: number
+  next: number
+  text: string
+}
+
+export function pieceStart(id: number): PieceStart {
+  return {
+    product: id + 1,
+    definition: id + 2,
+    next: id + 3,
+    text:
+      `#${id}=APPLICATION_CONTEXT('');\n` +
+      `#${id + 1}=PRODUCT_CONTEXT('',#${id},'mechanical');\n` +
+      `#${id + 2}=PRODUCT_DEFINITION_CONTEXT('part definition',#${id},'design');\n`,
+  }
+}
+
+export const pieceProduct = (
+  { product, definition }: PieceStart,
+  at: number,
+  name: number,
+  item: number,
+  context: number,
+) =>
+  `#${at}=PRODUCT('${name}','${name}','',(#${product}));\n` +
+  `#${at + 1}=PRODUCT_DEFINITION_FORMATION('','',#${at});\n` +
+  `#${at + 2}=PRODUCT_DEFINITION('','',#${at + 1},#${definition});\n` +
+  `#${at + 3}=PRODUCT_DEFINITION_SHAPE('','',#${at + 2});\n` +
+  `#${at + 4}=SHAPE_REPRESENTATION('',(#${item}),#${context});\n` +
+  `#${at + 5}=SHAPE_DEFINITION_REPRESENTATION(#${at + 3},#${at + 4});\n`
+
 // A STEP file with one product for each of the piece's shapes, named by the shape's number.
 export function writePiece(records: StepRecords, shapes: StepShape[], parts: ShapeRecords[], piece: Piece) {
   const { ids, count } = records
-  let next = records.maxId + 1
-  const [application, product, definition] = [next++, next++, next++]
-  let extra =
-    `#${application}=APPLICATION_CONTEXT('');\n` +
-    `#${product}=PRODUCT_CONTEXT('',#${application},'mechanical');\n` +
-    `#${definition}=PRODUCT_DEFINITION_CONTEXT('part definition',#${application},'design');\n`
+  const start = pieceStart(records.maxId + 1)
+  let next = start.next
+  let extra = start.text
   const wanted: number[] = []
   const seen = new Uint8Array(piece.shapes.length > 1 ? count : 0)
   for (const index of piece.shapes) {
@@ -47,15 +79,8 @@ export function writePiece(records: StepRecords, shapes: StepShape[], parts: Sha
       }
       wanted.push(record)
     }
-    const at = next
-    next += 6
-    extra +=
-      `#${at}=PRODUCT('${index}','${index}','',(#${product}));\n` +
-      `#${at + 1}=PRODUCT_DEFINITION_FORMATION('','',#${at});\n` +
-      `#${at + 2}=PRODUCT_DEFINITION('','',#${at + 1},#${definition});\n` +
-      `#${at + 3}=PRODUCT_DEFINITION_SHAPE('','',#${at + 2});\n` +
-      `#${at + 4}=SHAPE_REPRESENTATION('',(#${ids[item]}),#${ids[context]});\n` +
-      `#${at + 5}=SHAPE_DEFINITION_REPRESENTATION(#${at + 3},#${at + 4});\n`
+    extra += pieceProduct(start, next, index, ids[item], ids[context])
+    next += PIECE_PRODUCT_IDS
     extra += styled.map((style) => styleRecord(records, style)).join('')
   }
   return writeStep(records, Uint32Array.from(wanted), extra)

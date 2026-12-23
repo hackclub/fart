@@ -19,6 +19,7 @@ export function shapeWalker(
   records: StepRecords,
   styles: Map<number, number[]>,
   coloursOf: (style: number) => number[],
+  allowance = 4,
 ) {
   const { bytes, count, types, bodies, starts, ends, refs, refAt } = records
   const seen = new Uint32Array(count)
@@ -26,7 +27,7 @@ export function shapeWalker(
   const face = typeFlags(records, ['ADVANCED_FACE', 'FACE_SURFACE'])
   let list = new Uint32Array(1 << 12)
   let stamp = 0
-  let budget = count * 4
+  let budget = count * allowance
 
   return (roots: number[]): ShapeRecords => {
     stamp++

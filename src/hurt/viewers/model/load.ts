@@ -8,7 +8,7 @@ import { importWithThree } from './meshImport'
 import type { ModelData, ModelHistory, ModelPartial } from './analyze'
 import { mergePartial, type OnPartial } from './partial'
 import { THREEMF_UNSUPPORTED } from './threemf'
-import { OCCT_LIMIT } from './server'
+import { browserLimit } from './server'
 import { workerCount } from './threads'
 import { resolveReference } from '../cadsource/load'
 
@@ -92,7 +92,7 @@ export async function prepareModel(
     shared(`${key}|server`, signal, watcher, (controller, notify, partial) =>
       convertModel(source, file, key, convert!, lanes[lane], controller, notify, partial),
     )
-  if (convert && (file.size > OCCT_LIMIT || needsServer.has(key))) return onServer()
+  if (convert && (file.size > browserLimit(file.ext) || needsServer.has(key))) return onServer()
   try {
     return await shared(key, signal, watcher, (controller, notify, partial) =>
       readModel(source, file, key, lanes[lane], controller, notify, partial),
@@ -156,14 +156,14 @@ async function readModel(
   partial: OnPartial,
 ) {
   const task = TASKS[file.ext]
-  if (task === 'occt' && file.size > OCCT_LIMIT) throw tooLarge(file.size)
+  if (task === 'occt' && file.size > browserLimit(file.ext)) throw tooLarge(file.size)
   if (SOLID_TASKS.has(task)) client.call('warm', {}, { signal: controller.signal }).catch(() => undefined)
   const bytes = await source.read(file.path, {
     signal: controller.signal,
     onProgress: (loaded, total) => notify(total ? loaded / total : null, 'Downloading'),
   })
   checkContent(bytes)
-  if (task === 'occt' && bytes.byteLength > OCCT_LIMIT) throw tooLarge(bytes.byteLength)
+  if (task === 'occt' && bytes.byteLength > browserLimit(file.ext)) throw tooLarge(bytes.byteLength)
   const parts =
     task === 'sldasm' ? await assemblyParts(source, file, bytes, client, controller.signal, notify) : undefined
   const slow = task !== 'stl' && bytes.byteLength > SLOW_BYTES
@@ -183,6 +183,7 @@ async function readModel(
         ext: file.ext,
         name: file.name.slice(0, file.name.length - file.ext.length - 1),
         workers: workerCount(),
+        background: client === lanes.background,
       },
       {
         signal: controller.signal,

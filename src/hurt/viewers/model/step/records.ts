@@ -166,7 +166,8 @@ export function refsOf({ refs, refAt }: StepRecords, record: number) {
 }
 
 export function bodyText({ bytes, bodies, ends }: StepRecords, record: number) {
-  return String.fromCharCode(...bytes.subarray(bodies[record], ends[record] - 1))
+  const body = bytes.subarray(bodies[record], ends[record] - 1)
+  return body.length > 4096 ? new TextDecoder('latin1').decode(body) : String.fromCharCode(...body)
 }
 
 export function splitArgs(text: string) {
