@@ -250,14 +250,28 @@ function faceVertexColors(
   if (!faces || !faceColors || !faceColors.some((c) => c !== null && c !== base)) return null
   const colors = new Uint8Array(vertexCount * 3)
   const fill = base ?? DEFAULT_COLOR
-  for (let v = 0; v < vertexCount; v++) writeColor(colors, v, fill)
+  const linear = new Map<number, number>()
+  const write = (vertex: number, color: number) => {
+    let converted = linear.get(color)
+    if (converted === undefined) linear.set(color, (converted = toLinear(color)))
+    writeColor(colors, vertex, converted)
+  }
+  for (let v = 0; v < vertexCount; v++) write(v, fill)
   for (let f = 0; f < faceColors.length; f++) {
     const color = faceColors[f]
     if (color === null) continue
-    for (let t = faces[f * 2]; t <= faces[f * 2 + 1]; t++)
-      for (let k = 0; k < 3; k++) writeColor(colors, index[t * 3 + k], color)
+    for (let t = faces[f * 2]; t <= faces[f * 2 + 1]; t++) for (let k = 0; k < 3; k++) write(index[t * 3 + k], color)
   }
   return colors
+}
+
+// Part and face colours are sRGB, while the colours of vertices are linear, as three.js expects them.
+function toLinear(color: number) {
+  const channel = (shift: number) => {
+    const c = ((color >> shift) & 255) / 255
+    return Math.round((c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4) * 255) << shift
+  }
+  return channel(16) | channel(8) | channel(0)
 }
 
 export function writeColor(colors: Uint8Array, vertex: number, color: number) {

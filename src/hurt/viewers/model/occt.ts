@@ -97,6 +97,11 @@ export function meshParams(bytes: number) {
   }
 }
 
+// OpenCascade keeps colours linear.
+function packLinear(rgb: number[] | null | undefined) {
+  return packColor(rgb?.map((c) => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055)))
+}
+
 // The reader already hands over arrays of its own; anything else, such as a view of its memory, is copied.
 function floats(array: ArrayLike<number>) {
   return array instanceof Float32Array && ownsBuffer(array) ? array : Float32Array.from(array)
@@ -120,12 +125,12 @@ export function partInput(mesh: OcctMesh, name: string, appearance?: (number | n
   const position = floats(mesh.attributes.position.array)
   if (position.length < 9) return null
   const all = mesh.brep_faces ?? []
-  const colors = appearance?.length === all.length ? appearance : all.map((f) => packColor(f.color))
+  const colors = appearance?.length === all.length ? appearance : all.map((f) => packLinear(f.color))
   const faces = all.flatMap((f, k) => (f.last >= f.first ? [{ ...f, packed: colors[k] }] : []))
   const faceted = faces.length > 1 && faces.every((f) => f.first === f.last)
   return {
     name,
-    color: packColor(mesh.color) ?? (appearance?.every((c) => c === appearance[0]) ? appearance[0] : null),
+    color: packLinear(mesh.color) ?? (appearance?.every((c) => c === appearance[0]) ? appearance[0] : null),
     position,
     normal: mesh.attributes.normal ? floats(mesh.attributes.normal.array) : null,
     index: mesh.index ? integers(mesh.index.array) : null,
