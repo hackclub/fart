@@ -11,7 +11,11 @@ interface Meta {
   at: number
 }
 
+const WRITE_WITHIN_MS = 3000
+
 const memory = new Map<string, { value: unknown; size: number }>()
+// Results on their way to disk, which may be too big to keep in memory after that.
+const writing = new Map<string, unknown>()
 let memoryBytes = 0
 const deviceGb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8
 const memoryBudget = Math.min(768, Math.max(128, deviceGb * 48)) * 1024 * 1024
@@ -71,6 +75,7 @@ export async function cacheGet<T>(key: string): Promise<T | undefined> {
     memory.set(key, hot)
     return hot.value as T
   }
+  if (writing.has(key)) return writing.get(key) as T
   const db = await open()
   if (!db) return undefined
   try {
@@ -89,7 +94,7 @@ export async function cacheGet<T>(key: string): Promise<T | undefined> {
 }
 
 export async function cacheHas(key: string) {
-  if (memory.has(key)) return true
+  if (memory.has(key) || writing.has(key)) return true
   const db = await open()
   if (!db) return false
   try {
@@ -99,10 +104,26 @@ export async function cacheHas(key: string) {
   }
 }
 
+function idle() {
+  return new Promise<void>((resolve) => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => resolve(), { timeout: WRITE_WITHIN_MS })
+    else setTimeout(resolve, 200)
+  })
+}
+
+// Copying a big result to disk takes a while, so whoever made it can show it first.
 export async function cachePut(key: string, value: unknown, size: number) {
   remember(key, value, size)
+  if (size > MAX_DISK_BYTES / 4) return
+  writing.set(key, value)
+  void idle()
+    .then(() => write(key, value, size))
+    .finally(() => writing.get(key) === value && writing.delete(key))
+}
+
+async function write(key: string, value: unknown, size: number) {
   const db = await open()
-  if (!db || size > MAX_DISK_BYTES / 4) return
+  if (!db) return
   try {
     const tx = db.transaction([DATA, META], 'readwrite')
     tx.objectStore(DATA).put(value, key)
