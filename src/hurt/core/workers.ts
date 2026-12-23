@@ -181,11 +181,15 @@ export function serveWorker(handlers: Record<string, Handler>) {
   self.postMessage({ ready: true })
 }
 
+// Moving a buffer costs more than copying it when it is small, and a board has a buffer for each of its shapes.
+const WORTH_MOVING_BYTES = 8 * 1024
+
 export function transferablesOf(value: unknown, into: Transferable[] = [], seen = new Set<ArrayBufferLike>()) {
   if (ArrayBuffer.isView(value)) {
-    if (value.buffer instanceof ArrayBuffer && !seen.has(value.buffer)) {
-      seen.add(value.buffer)
-      into.push(value.buffer)
+    const { buffer } = value
+    if (buffer instanceof ArrayBuffer && buffer.byteLength >= WORTH_MOVING_BYTES && !seen.has(buffer)) {
+      seen.add(buffer)
+      into.push(buffer)
     }
   } else if (Array.isArray(value)) {
     for (const item of value) transferablesOf(item, into, seen)
