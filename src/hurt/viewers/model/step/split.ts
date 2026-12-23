@@ -38,14 +38,6 @@ interface Slot {
   root: number
 }
 
-function poolSize(background: boolean) {
-  const memory = (navigator as { deviceMemory?: number }).deviceMemory ?? 6
-  return Math.max(
-    1,
-    Math.min(navigator.hardwareConcurrency - 1, memory >= 8 ? 8 : memory >= 6 ? 6 : memory >= 4 ? 4 : 2),
-  )
-}
-
 function deflection(average: number, { linearDeflection }: MeshParams) {
   const value = average * linearDeflection
   return value < SMALLEST_DEFLECTION ? 1 : value
@@ -238,10 +230,10 @@ export async function readStepInPieces(
   params: MeshParams,
   fineRatio: number,
   partial: OnPartial,
-  background: boolean,
+  workers: number,
 ): Promise<SplitModel | null> {
   const module = occtModule()
-  const pool = new PiecePool(poolSize(background), module)
+  const pool = new PiecePool(workers, module)
   try {
     await Promise.race([module, new Promise((resolve) => setTimeout(resolve, MODULE_WAIT))])
     pool.warm()

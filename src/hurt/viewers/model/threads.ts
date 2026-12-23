@@ -5,7 +5,8 @@ export function limitWorkers(limit: number) {
   most = limit
 }
 
-export function workerCount() {
-  const { hardwareConcurrency = 4, deviceMemory = 8 } = navigator as Navigator & { deviceMemory?: number }
-  return Math.max(1, Math.min(most, hardwareConcurrency - 1, Math.floor(deviceMemory / GB_PER_WORKER)))
+export function workerCount(background = false) {
+  const { hardwareConcurrency = 4, deviceMemory = 6 } = navigator as Navigator & { deviceMemory?: number }
+  const count = Math.min(most, hardwareConcurrency - 1, Math.floor(deviceMemory / GB_PER_WORKER))
+  return Math.max(1, background ? Math.ceil(count / 2) : count)
 }

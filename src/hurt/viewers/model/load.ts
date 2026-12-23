@@ -183,8 +183,7 @@ async function readModel(
         parts,
         ext: file.ext,
         name: file.name.slice(0, file.name.length - file.ext.length - 1),
-        workers: workerCount(),
-        background: client === lanes.background,
+        workers: workerCount(client === lanes.background),
       },
       {
         signal: controller.signal,

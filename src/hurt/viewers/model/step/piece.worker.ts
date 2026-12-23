@@ -56,6 +56,7 @@ export type PieceReply =
 
 let module: WebAssembly.Module
 let reader: Promise<Occt>
+let memory: WebAssembly.Memory | undefined
 let start: () => void
 const started = new Promise<void>((resolve) => (start = resolve))
 let give: (places: Map<number, ShapePlaces>) => void
@@ -70,14 +71,15 @@ async function read({ file, params }: PieceJob) {
     if (!result.success) throw new Error('OpenCascade could not read this piece.')
     return result
   } catch (error) {
-    reader = startOcct(module)
+    reader = startReader()
     throw error
   }
 }
 
-async function free() {
-  const { HEAPU8 } = (await reader) as unknown as { HEAPU8?: Uint8Array }
-  send({ type: 'free', heap: HEAPU8?.length ?? 0 })
+const startReader = () => startOcct(module, (own) => (memory = own))
+
+function free() {
+  send({ type: 'free', heap: memory?.buffer.byteLength ?? 0 })
 }
 
 async function meshPiece(job: PieceJob) {
@@ -122,7 +124,7 @@ async function run(task: PieceTask): Promise<unknown> {
   if (task.type === 'read') return read(task)
   if (task.type === 'faces') return readGroup(await read(task))
   const { root, meshes } = await meshPiece(task)
-  await free()
+  free()
   const places = await placed
   return (root.children ?? []).flatMap(({ name, meshes: ids = [] }) =>
     placedParts(
@@ -135,7 +137,7 @@ async function run(task: PieceTask): Promise<unknown> {
 self.onmessage = async ({ data }: MessageEvent<PieceRequest>) => {
   if (data.type === 'start') {
     module = data.module
-    reader = startOcct(module)
+    reader = startReader()
     return start()
   }
   if (data.type === 'places') return give(new Map(data.places.map((places) => [places.shape, places])))
@@ -146,5 +148,5 @@ self.onmessage = async ({ data }: MessageEvent<PieceRequest>) => {
   } catch (error) {
     send({ type: 'failed', id: data.id, error: readableError(error) })
   }
-  await free()
+  free()
 }
