@@ -19,7 +19,7 @@ import { ModelScene, type Hit, type SectionState, type Snap, type ViewName } fro
 import AssemblyTree from './AssemblyTree'
 import Timeline from './Timeline'
 import JointsPanel from './JointsPanel'
-import { carried, drivable, jointPoses, slides, startDrag, turns, type JointDrive } from './joints'
+import { carried, drivable, jointPoses, startDrag, type JointDrive } from './joints'
 import {
   describe,
   edgeEntity,
@@ -48,6 +48,7 @@ const VIEWS: { name: ViewName; label: string; key: string }[] = [
   { name: 'bottom', label: 'Bottom', key: '6' },
 ]
 
+const NARROW_STAGE = 560
 const NO_SECTION: SectionState = { enabled: false, axis: 2, position: 0.5, flip: false }
 const BLENDER = /^blend\d?$/
 const UNITS: { unit: ModelUnit; label: string }[] = [
@@ -94,7 +95,6 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
   const [step, setStep] = useState<number | null>(null)
   const [past, setPast] = useState<{ first: number; history: ModelHistory } | null>(null)
   const [pastStatus, setPastStatus] = useState<string | null>(null)
-  const [sideTab, setSideTab] = useState<'parts' | 'joints'>('parts')
   const [activeJoint, setActiveJoint] = useState<number | null>(null)
   const [drives, setDrives] = useState<Map<number, JointDrive>>(new Map())
 
@@ -123,8 +123,7 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
     if (explodeInput.current) explodeInput.current.value = '0'
     setUnitOverride(null)
     setUp(state.value.model.upAxis)
-    setTree(state.value.model.parts.length > 1 || !!state.value.model.joints?.length)
-    setSideTab('parts')
+    setTree(stage.current!.clientWidth > NARROW_STAGE)
     setActiveJoint(null)
     setDrives(new Map())
     setStep(state.value.model.timeline ? state.value.model.timeline.steps.length - 1 : null)
@@ -155,7 +154,6 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
   )
   const resetJoints = useCallback(() => setDrives(new Map()), [])
   const [dragging, setDragging] = useState(false)
-  const armedJoint = activeJoint !== null && joints && drivable(joints[activeJoint]) ? joints[activeJoint] : null
   const jointOwners = useMemo(() => {
     const owners = new Map<number, { index: number; size: number }>()
     joints?.forEach((joint, index) => {
@@ -570,14 +568,6 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
         {model?.preview && model.parts.length > 0 && (
           <ToolButton icon="image" label="Saved preview" active={preview} onClick={() => setPreview((v) => !v)} />
         )}
-        {model && (model.parts.length > 1 || !!joints?.length) && (
-          <ToolButton
-            icon="list"
-            label={joints?.length ? 'Parts and joints' : 'Parts list'}
-            active={tree}
-            onClick={() => setTree((v) => !v)}
-          />
-        )}
         {timeline && (
           <ToolButton
             icon="clock"
@@ -648,7 +638,7 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
           {state.status === 'error' && <Failure message={state.error} />}
           {model && model.parts.length === 0 && <NoGeometry model={model} />}
           {preview && model?.preview && <SavedPreview preview={model.preview} />}
-          {model && model.parts.length > 0 && (mode === 'measure' || summary || notes) && (
+          {model && model.parts.length > 0 && (mode === 'measure' || summary || notes || activeJoint !== null) && (
             <div className="hurt-model__info">
               {mode === 'measure' ? (
                 <MeasurePanel
@@ -676,20 +666,17 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
                   </dl>
                 )
               )}
-              {mode === 'select' && armedJoint && !(tree && sideTab === 'joints') && (
-                <>
-                  <p className="hurt-model__hint">
-                    Drag the highlighted parts to move {armedJoint.name}
-                    {turns(armedJoint) && slides(armedJoint) ? ' (hold Shift to slide)' : ''}. Click empty space to let
-                    go.
-                  </p>
-                  {drives.size > 0 && (
-                    <button type="button" className="hurt-tool hurt-tool--text" onClick={resetJoints}>
-                      <HurtIcon name="undo" />
-                      <span>Reset joints</span>
-                    </button>
-                  )}
-                </>
+              {activeJoint !== null && joints?.[activeJoint] && (
+                <JointsPanel
+                  model={model}
+                  unit={unit}
+                  size={scene?.modelSize ?? 1}
+                  active={activeJoint}
+                  drives={drives}
+                  onDrive={driveJoint}
+                  onReset={resetJoints}
+                  dragging={dragging}
+                />
               )}
               {mode === 'hide' && (
                 <p className="hurt-model__hint">
@@ -722,50 +709,23 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
               )}
             </div>
           )}
+          {model && (model.parts.length > 1 || !!joints?.length) && (
+            <AssemblyTree
+              model={model}
+              title={file.name}
+              open={tree}
+              onOpen={setTree}
+              hidden={hidden}
+              selected={selected}
+              reveal={reveal}
+              activeJoint={activeJoint}
+              onJoint={chooseJoint}
+              onSelect={selectParts}
+              onVisibility={setVisibility}
+              onFocus={focusParts}
+            />
+          )}
         </div>
-        {model && tree && (model.parts.length > 1 || !!joints?.length) && (
-          <aside className={joints?.length ? 'hurt-model__side hurt-model__side--tabs' : 'hurt-model__side'}>
-            {!!joints?.length && (
-              <div className="hurt-model__tabs" role="tablist">
-                {(['parts', 'joints'] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    role="tab"
-                    aria-selected={sideTab === tab}
-                    className={sideTab === tab ? 'is-active' : undefined}
-                    onClick={() => setSideTab(tab)}
-                  >
-                    {tab === 'parts' ? 'Parts' : `Joints (${joints.length})`}
-                  </button>
-                ))}
-              </div>
-            )}
-            {sideTab === 'joints' && joints?.length ? (
-              <JointsPanel
-                model={model}
-                unit={unit}
-                size={scene?.modelSize ?? 1}
-                active={activeJoint}
-                drives={drives}
-                onActive={chooseJoint}
-                onDrive={driveJoint}
-                onReset={resetJoints}
-                dragging={dragging}
-              />
-            ) : (
-              <AssemblyTree
-                model={model}
-                hidden={hidden}
-                selected={selected}
-                reveal={reveal}
-                onSelect={selectParts}
-                onVisibility={setVisibility}
-                onFocus={focusParts}
-              />
-            )}
-          </aside>
-        )}
         {timeline && step !== null && !empty && (
           <Timeline timeline={timeline} step={step} onStep={setStep} status={pastStatus} />
         )}

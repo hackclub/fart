@@ -1,6 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import HurtIcon from '../../ui/HurtIcon'
+import ResizeHandle, { useStoredWidth } from '../../ui/ResizeHandle'
 import type { ModelData, ModelNode, PartLook } from './analyze'
+import { JOINT_KINDS } from './joints'
 
 interface Row {
   key: string
@@ -10,63 +12,96 @@ interface Row {
   parts: number[]
   children: string[]
   part: number | null
+  joint: number | null
+  folder: boolean
 }
 
-const ROW_HEIGHT = 26
+const ROOT = 'r'
+const ROW_HEIGHT = 22
+const DEFAULT_WIDTH = 200
 const OVERSCAN = 10
 
-function index(model: ModelData) {
+function index(model: ModelData, title: string) {
   const rows = new Map<string, Row>()
   const order: string[] = []
   const partRow = new Map<number, string>()
 
-  const walk = (node: ModelNode, key: string, parent: string | null, depth: number): Row => {
-    const row: Row = { key, parent, depth, name: node.name, parts: [], children: [], part: null }
+  const add = (key: string, parent: string | null, depth: number, name: string, extra?: Partial<Row>): Row => {
+    const row: Row = {
+      key,
+      parent,
+      depth,
+      name,
+      parts: [],
+      children: [],
+      part: null,
+      joint: null,
+      folder: false,
+      ...extra,
+    }
     rows.set(key, row)
     order.push(key)
-    if (node.children.length === 0 && node.parts.length === 1) {
-      row.part = node.parts[0]
-      row.parts = [node.parts[0]]
-      row.name ||= model.parts[node.parts[0]].name
-      partRow.set(node.parts[0], key)
-      return row
+    if (parent !== null) rows.get(parent)!.children.push(key)
+    return row
+  }
+
+  const addPart = (part: number, key: string, parent: string | null, depth: number, name: string) => {
+    partRow.set(part, key)
+    return add(key, parent, depth, name || model.parts[part].name, { part, parts: [part] })
+  }
+
+  const walk = (node: ModelNode, key: string, parent: string | null, depth: number): Row => {
+    if (parent !== null && node.children.length === 0 && node.parts.length === 1)
+      return addPart(node.parts[0], key, parent, depth, node.name)
+    const row = add(key, parent, depth, node.name || (parent === null ? title : 'Assembly'))
+    if (parent === null && model.joints?.length) {
+      const folder = add(`${key}.j`, key, depth + 1, 'Joints', { folder: true })
+      model.joints.forEach((joint, i) => add(`${folder.key}${i}`, folder.key, depth + 2, joint.name, { joint: i }))
     }
-    row.name ||= 'Assembly'
-    node.parts.forEach((part, i) => {
-      const leaf = walk({ name: model.parts[part].name, parts: [part], children: [] }, `${key}.p${i}`, key, depth + 1)
-      row.children.push(leaf.key)
-      row.parts.push(part)
-    })
+    if (node.parts.length > 0) {
+      const folder = add(`${key}.b`, key, depth + 1, 'Bodies', { folder: true, parts: node.parts })
+      node.parts.forEach((part, i) => addPart(part, `${folder.key}${i}`, folder.key, depth + 2, ''))
+      for (const part of node.parts) row.parts.push(part)
+    }
     node.children.forEach((child, i) => {
-      const sub = walk(child, `${key}.${i}`, key, depth + 1)
-      row.children.push(sub.key)
-      row.parts.push(...sub.parts)
+      for (const part of walk(child, `${key}.${i}`, key, depth + 1).parts) row.parts.push(part)
     })
     return row
   }
-  walk(model.root, 'r', null, 0)
+  walk(model.root, ROOT, null, 0)
   return { rows, order, partRow }
 }
 
 export default memo(function AssemblyTree({
   model,
+  title,
+  open,
+  onOpen,
   hidden,
   selected,
   reveal,
+  activeJoint,
+  onJoint,
   onSelect,
   onVisibility,
   onFocus,
 }: {
   model: ModelData
+  title: string
+  open: boolean
+  onOpen: (open: boolean) => void
   hidden: Set<number>
   selected: Set<number>
   reveal: number | null
+  activeJoint: number | null
+  onJoint: (index: number | null) => void
   onSelect: (parts: number[], additive: boolean) => void
   onVisibility: (parts: number[], visible: boolean) => void
   onFocus: (parts: number[]) => void
 }) {
-  const { rows, order, partRow } = useMemo(() => index(model), [model])
-  const [expanded, setExpanded] = useState(() => new Set(order.filter((k) => rows.get(k)!.depth < 2)))
+  const { rows, order, partRow } = useMemo(() => index(model, title), [model, title])
+  const [expanded, setExpanded] = useState(() => new Set([ROOT]))
+  const [width, setWidth] = useStoredWidth('hurt:model-browser', DEFAULT_WIDTH)
   const [query, setQuery] = useState('')
   const [scrollTop, setScrollTop] = useState(0)
   const [height, setHeight] = useState(400)
@@ -88,14 +123,17 @@ export default memo(function AssemblyTree({
       out.push(key)
       if (expanded.has(key)) for (const child of rows.get(key)!.children) add(child)
     }
-    add('r')
+    add(ROOT)
     return out
   }, [order, rows, expanded, query])
 
   useEffect(() => {
     const el = list.current
     if (!el) return
-    const observer = new ResizeObserver(() => setHeight(el.clientHeight))
+    const observer = new ResizeObserver(() => {
+      setHeight(el.clientHeight)
+      setScrollTop(el.scrollTop)
+    })
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
@@ -125,84 +163,130 @@ export default memo(function AssemblyTree({
   const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN)
   const end = Math.min(visible.length, Math.ceil((scrollTop + height) / ROW_HEIGHT) + OVERSCAN)
 
+  const toggle = (key: string) =>
+    setExpanded((current) => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+
   return (
-    <div className="hurt-tree">
-      <div className="hurt-tree__search">
-        <HurtIcon name="search" />
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Find a part"
-          aria-label="Find a part"
-        />
-      </div>
-      <div ref={list} className="hurt-tree__list" onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)} role="tree">
-        <div style={{ height: visible.length * ROW_HEIGHT, position: 'relative' }}>
-          {visible.slice(start, end).map((key, i) => {
-            const row = rows.get(key)!
-            const allHidden = row.parts.every((p) => hidden.has(p))
-            const isSelected = row.parts.length > 0 && row.parts.every((p) => selected.has(p))
-            const color = row.part !== null ? model.parts[row.part].color : null
-            return (
-              <div
-                key={key}
-                role="treeitem"
-                aria-selected={isSelected}
-                aria-expanded={row.children.length ? expanded.has(key) : undefined}
-                className={`hurt-tree__row${isSelected ? ' is-selected' : ''}${allHidden ? ' is-hidden' : ''}`}
-                style={{ top: (start + i) * ROW_HEIGHT, paddingLeft: `${0.4 + row.depth * 0.9}rem` }}
-                onClick={(e) => onSelect(row.parts, e.shiftKey || e.metaKey || e.ctrlKey)}
-                onDoubleClick={() => onFocus(row.parts)}
-              >
-                {row.children.length > 0 ? (
-                  <button
-                    type="button"
-                    className="hurt-tree__chevron"
-                    aria-label={expanded.has(key) ? 'Collapse' : 'Expand'}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setExpanded((current) => {
-                        const next = new Set(current)
-                        if (next.has(key)) next.delete(key)
-                        else next.add(key)
-                        return next
-                      })
-                    }}
-                  >
-                    <HurtIcon name={expanded.has(key) ? 'chevron-down' : 'chevron-right'} />
-                  </button>
-                ) : (
-                  <span className="hurt-tree__chevron" />
-                )}
-                <button
-                  type="button"
-                  className="hurt-tree__eye"
-                  aria-label={allHidden ? 'Show' : 'Hide'}
+    <aside className={open ? 'hurt-tree' : 'hurt-tree is-collapsed'} style={open ? { width } : undefined}>
+      <button type="button" className="hurt-tree__head" aria-expanded={open} onClick={() => onOpen(!open)}>
+        <HurtIcon name={open ? 'chevron-down' : 'chevron-right'} />
+        <span>Browser</span>
+      </button>
+      <div className="hurt-tree__body" hidden={!open}>
+        <div className="hurt-tree__search">
+          <HurtIcon name="search" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Find a part"
+            aria-label="Find a part"
+          />
+        </div>
+        <div
+          ref={list}
+          className="hurt-tree__list"
+          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+          role="tree"
+          aria-label="Model browser"
+        >
+          <div style={{ height: visible.length * ROW_HEIGHT, position: 'relative' }}>
+            {visible.slice(start, end).map((key, i) => {
+              const row = rows.get(key)!
+              const { joint } = row
+              const look = row.part === null ? null : model.parts[row.part].look
+              const color = row.part === null ? null : model.parts[row.part].color
+              const allHidden = row.parts.length > 0 && row.parts.every((p) => hidden.has(p))
+              const dimmed = allHidden || (joint !== null && !!model.joints?.[joint].suppressed)
+              const isSelected =
+                joint === null ? row.parts.length > 0 && row.parts.every((p) => selected.has(p)) : joint === activeJoint
+              return (
+                <div
+                  key={key}
+                  role="treeitem"
+                  aria-level={row.depth + 1}
+                  aria-selected={isSelected}
+                  aria-expanded={row.children.length ? expanded.has(key) : undefined}
+                  className={`hurt-tree__row${row.parent === null ? ' is-root' : ''}${isSelected ? ' is-selected' : ''}${dimmed ? ' is-hidden' : ''}`}
+                  style={{ top: (start + i) * ROW_HEIGHT, paddingLeft: `${0.2 + row.depth * 0.55}rem` }}
                   onClick={(e) => {
-                    e.stopPropagation()
-                    onVisibility(row.parts, allHidden)
+                    if (joint !== null) onJoint(isSelected ? null : joint)
+                    else if (row.parts.length === 0) toggle(key)
+                    else onSelect(row.parts, e.shiftKey || e.metaKey || e.ctrlKey)
                   }}
+                  onDoubleClick={() => row.parts.length > 0 && onFocus(row.parts)}
                 >
-                  <HurtIcon name={allHidden ? 'eye-off' : 'eye'} />
-                </button>
-                {row.part !== null && (
-                  <span
-                    className="hurt-tree__swatch"
-                    title={lookTitle(model.parts[row.part].look)}
-                    style={{
-                      background: color === null ? undefined : `#${color.toString(16).padStart(6, '0')}`,
-                      opacity: model.parts[row.part].look?.opacity ?? undefined,
-                    }}
-                  />
-                )}
-                <span className="hurt-tree__name">{row.name}</span>
-                {row.children.length > 0 && <span className="hurt-tree__count">{row.parts.length}</span>}
-              </div>
-            )
-          })}
+                  {row.children.length > 0 ? (
+                    <button
+                      type="button"
+                      className="hurt-tree__chevron"
+                      aria-label={expanded.has(key) ? 'Collapse' : 'Expand'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        toggle(key)
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                    >
+                      <HurtIcon name={expanded.has(key) ? 'chevron-down' : 'chevron-right'} />
+                    </button>
+                  ) : (
+                    <span className="hurt-tree__chevron" />
+                  )}
+                  {row.parts.length > 0 ? (
+                    <button
+                      type="button"
+                      className="hurt-tree__eye"
+                      aria-label={allHidden ? 'Show' : 'Hide'}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onVisibility(row.parts, allHidden)
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                    >
+                      <HurtIcon name={allHidden ? 'eye-off' : 'eye'} />
+                    </button>
+                  ) : (
+                    <span className="hurt-tree__eye" />
+                  )}
+                  {row.part !== null ? (
+                    <span
+                      className="hurt-tree__swatch"
+                      title={lookTitle(look)}
+                      style={{
+                        background: color === null ? undefined : `#${color.toString(16).padStart(6, '0')}`,
+                        opacity: look?.opacity ?? undefined,
+                      }}
+                    />
+                  ) : (
+                    <HurtIcon
+                      className="hurt-tree__icon"
+                      name={joint !== null ? 'joint' : row.folder ? 'folder' : 'cube'}
+                    />
+                  )}
+                  <span className="hurt-tree__name" title={row.name}>
+                    {row.name}
+                  </span>
+                  {joint !== null ? (
+                    <span className="hurt-tree__count">{JOINT_KINDS[model.joints![joint].kind]}</span>
+                  ) : (
+                    row.children.length > 0 && (
+                      <span className="hurt-tree__count">{row.parts.length || row.children.length}</span>
+                    )
+                  )}
+                </div>
+              )
+            })}
+          </div>
         </div>
       </div>
-    </div>
+      {open && (
+        <ResizeHandle edge="end" width={width} min={150} max={560} label="Resize the browser" onResize={setWidth} />
+      )}
+    </aside>
   )
 })
 
