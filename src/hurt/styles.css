@@ -266,6 +266,10 @@ a.hurt-files__row { text-decoration: none; }
 }
 .hurt-state--compact .hurt-state__bar, .hurt-state--compact .hurt-blend__still { width: 100%; }
 .hurt-model__facts { width: min(18rem, 60vw); }
+@media (max-width: 720px) {
+  .hurt-model__stage > .hurt-state .hurt-blend__still { width: auto; max-height: 12rem; }
+  .hurt-state--compact .hurt-blend__still, .hurt-state--compact .hurt-model__facts { display: none; }
+}
 .hurt-model__info {
   position: absolute;
   right: 0.6rem;
