@@ -1,5 +1,3 @@
-import occtimportjs from '../../vendor/occt/occt-import-js.js'
-import occtWasm from '../../vendor/occt/occt-import-js.wasm?url'
 import { Matrix4, Quaternion, Vector3 } from 'three'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
 import { openZip } from '../../core/archive'
@@ -17,6 +15,7 @@ import { stepOrigin, type StepOrigin } from './stepHeader'
 import { readThreeMf, THREEMF_UNSUPPORTED, threeMfModel } from './threemf'
 import { partialSender, type OnPartial } from './partial'
 import { wireIndices } from './wire'
+import { loadOcct, meshParams, partsFromOcct, readInTurn, unmeshed, type OcctFormat } from './occt'
 import {
   analyzePart,
   finishModel,
@@ -31,57 +30,6 @@ import {
   type ModelPreview,
   type PartInput,
 } from './analyze'
-
-interface OcctMesh {
-  name?: string
-  color?: number[]
-  brep_faces?: { first: number; last: number; color: number[] | null }[]
-  attributes: { position: { array: ArrayLike<number> }; normal?: { array: ArrayLike<number> } }
-  index?: { array: ArrayLike<number> }
-}
-
-interface OcctNode {
-  name?: string
-  meshes?: number[]
-  children?: OcctNode[]
-}
-
-interface OcctResult {
-  success: boolean
-  root: OcctNode
-  meshes: OcctMesh[]
-}
-
-interface Occt {
-  ReadStepFile(content: Uint8Array, params: object | null): OcctResult
-  ReadIgesFile(content: Uint8Array, params: object | null): OcctResult
-  ReadBrepFile(content: Uint8Array, params: object | null): OcctResult
-}
-
-let occt: Promise<Occt> | null = null
-
-function loadOcct() {
-  occt ??= fetch(new URL(occtWasm, import.meta.url))
-    .then((response) => {
-      if (!response.ok) throw new Error('Could not load the STEP reader.')
-      return response.arrayBuffer()
-    })
-    .then((wasmBinary) => (occtimportjs as unknown as (options: object) => Promise<Occt>)({ wasmBinary }))
-  occt.catch(() => (occt = null))
-  return occt
-}
-
-const RETRY_DEFLECTION = 0.001
-
-function meshParams(bytes: number) {
-  const coarse = bytes > 25e6 ? 2 : bytes > 8e6 ? 1 : 0
-  return {
-    linearUnit: 'millimeter',
-    linearDeflectionType: 'bounding_box_ratio',
-    linearDeflection: [0.0015, 0.0025, 0.004][coarse],
-    angularDeflection: [0.35, 0.45, 0.6][coarse],
-  }
-}
 
 function analyzeParts(
   inputs: PartInput[],
@@ -101,94 +49,6 @@ function analyzeParts(
 function appearance(shape: { colour: number[] | null; faceColours: (number[] | null)[] }) {
   const colors = shape.faceColours.map((colour) => packColor(colour ?? shape.colour))
   return colors.some((color) => color !== null) ? colors : null
-}
-
-function partsFromOcct(result: OcctResult, label?: string, appearance?: (number | null)[] | null) {
-  const merged = mergeFaceted(result)
-  const parts: ModelPart[] = []
-  const remap = new Map<number, number>()
-  result.meshes.forEach((mesh, i) => {
-    if (merged.has(i)) return
-    const position = Float32Array.from(mesh.attributes.position.array)
-    if (position.length < 9) return
-    const all = mesh.brep_faces ?? []
-    const colors = appearance?.length === all.length ? appearance : all.map((f) => packColor(f.color))
-    const faces = all.flatMap((f, k) => (f.last >= f.first ? [{ ...f, packed: colors[k] }] : []))
-    const faceted = faces.length > 1 && faces.every((f) => f.first === f.last)
-    const input: PartInput = {
-      name: mesh.name || label || `Part ${i + 1}`,
-      color: packColor(mesh.color) ?? (appearance?.every((c) => c === appearance[0]) ? appearance[0] : null),
-      position,
-      normal: mesh.attributes.normal ? Float32Array.from(mesh.attributes.normal.array) : null,
-      index: mesh.index ? Uint32Array.from(mesh.index.array) : null,
-      faces: faceted ? null : Uint32Array.from(faces.flatMap((f) => [f.first, f.last])),
-      faceColors: faceted ? null : faces.map((f) => f.packed),
-    }
-    remap.set(i, parts.length)
-    parts.push(analyzePart(input))
-  })
-  const convert = (node: OcctNode): ModelNode => ({
-    name: node.name ?? '',
-    parts: (node.meshes ?? []).map((m) => remap.get(m) ?? -1),
-    children: (node.children ?? []).map(convert),
-  })
-  return { parts, root: convert(result.root ?? {}) }
-}
-
-function mergeFaceted(result: OcctResult) {
-  const merged = new Set<number>()
-  const visit = (node: OcctNode) => {
-    const ids = node.meshes ?? []
-    const meshes = ids.map((m) => result.meshes[m])
-    if (meshes.length > 1 && meshes.every((mesh) => mesh && !mesh.name && mesh.brep_faces?.length === 1)) {
-      ids.forEach((m) => merged.add(m))
-      result.meshes.push(mergeMeshes(meshes, node.name))
-      node.meshes = [result.meshes.length - 1]
-    }
-    node.children?.forEach(visit)
-  }
-  if (result.root) visit(result.root)
-  return merged
-}
-
-function mergeMeshes(meshes: OcctMesh[], name?: string): OcctMesh {
-  const corners = (mesh: OcctMesh) => mesh.index?.array.length ?? mesh.attributes.position.array.length / 3
-  const vertexCount = meshes.reduce((sum, mesh) => sum + mesh.attributes.position.array.length / 3, 0)
-  const position = new Float32Array(vertexCount * 3)
-  const normal = meshes.every((mesh) => mesh.attributes.normal) ? new Float32Array(vertexCount * 3) : null
-  const index = new Uint32Array(meshes.reduce((sum, mesh) => sum + corners(mesh), 0))
-  const faces: NonNullable<OcctMesh['brep_faces']> = []
-  let vertices = 0
-  let at = 0
-  for (const mesh of meshes) {
-    position.set(mesh.attributes.position.array, vertices * 3)
-    if (normal) normal.set(mesh.attributes.normal!.array, vertices * 3)
-    const count = corners(mesh)
-    for (let k = 0; k < count; k++) index[at + k] = vertices + (mesh.index ? mesh.index.array[k] : k)
-    const face = mesh.brep_faces![0]
-    faces.push({ first: face.first + at / 3, last: face.last + at / 3, color: face.color ?? mesh.color ?? null })
-    vertices += mesh.attributes.position.array.length / 3
-    at += count
-  }
-  return {
-    name,
-    color: meshes[0].color,
-    brep_faces: faces,
-    attributes: { position: { array: position }, normal: normal ? { array: normal } : undefined },
-    index: { array: index },
-  }
-}
-
-function isUnmeshed(mesh: OcctResult['meshes'][number]) {
-  return mesh.attributes.position.array.length < 9 && (mesh.brep_faces?.length ?? 0) > 0
-}
-
-function sameShape(a: OcctMesh, b: OcctMesh) {
-  return a.name === b.name && a.brep_faces?.length === b.brep_faces?.length
-}
-
-function unmeshed(result: OcctResult) {
-  return result.meshes.filter(isUnmeshed).length
 }
 
 const READ_MS = { base: 180, megabyte: 180, megabyteSquared: 3.2 }
@@ -226,6 +86,15 @@ function outlineOf(origin: StepOrigin | null | undefined): Pick<ModelPartial, 'u
   return { ...(origin && { info: exportedFrom(origin) }), ...(origin?.up && { upAxis: origin.up }) }
 }
 
+const OCCT_FORMATS: Record<string, OcctFormat> = {
+  step: 'step',
+  stp: 'step',
+  iges: 'iges',
+  igs: 'iges',
+  brep: 'brep',
+  brp: 'brep',
+}
+
 async function readOcct(
   { bytes, ext }: Record<string, unknown>,
   progress: (message: string, expect?: number) => void,
@@ -251,27 +120,11 @@ async function readOcct(
   }
   const reader = await starting
   progress('Tessellating solids', expect)
-  const read = (params: ReturnType<typeof meshParams>) =>
-    ext === 'iges' || ext === 'igs'
-      ? reader.ReadIgesFile(content, params)
-      : ext === 'brep' || ext === 'brp'
-        ? reader.ReadBrepFile(content, params)
-        : reader.ReadStepFile(content, params)
-  const params = meshParams(content.byteLength)
-  const result = read(params)
-  if (!result.success) throw new Error('OpenCascade could not read this file.')
-  const total = result.meshes.length
-  if (unmeshed(result) > 0 && unmeshed(result) < total) {
-    progress('Retrying shapes that could not be meshed')
-    const retry = read({ ...params, linearDeflection: RETRY_DEFLECTION })
-    if (retry.success && retry.meshes.length === total)
-      result.meshes = result.meshes.map((mesh, i) =>
-        isUnmeshed(mesh) && !isUnmeshed(retry.meshes[i]) && sameShape(mesh, retry.meshes[i]) ? retry.meshes[i] : mesh,
-      )
-  }
-  progress('Finding edges')
-  const failed = unmeshed(result)
-  const { parts, root } = partsFromOcct(result)
+  const read = readInTurn(reader, OCCT_FORMATS[ext as string], content, meshParams(content.byteLength), partial, () =>
+    progress('Retrying shapes that could not be meshed'),
+  )
+  if (!read) throw new Error('OpenCascade could not read this file.')
+  const { parts, root, failed, total } = read
   if (parts.length === 0 && ext !== 'brep' && ext !== 'brp') {
     const text = new TextDecoder().decode(content)
     if (hasTessellatedFaces(text)) {
@@ -1053,7 +906,13 @@ async function analyze(payload: Record<string, unknown>, progress: (message: str
   return finishModel(parts, payload.root as ModelNode, data)
 }
 
+async function warm() {
+  loadOcct().catch(() => undefined)
+  return { result: null }
+}
+
 serveWorker({
+  warm,
   occt: readOcct,
   fcstd: readFcstd,
   fusion: readF3d,

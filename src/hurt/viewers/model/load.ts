@@ -42,6 +42,8 @@ const TASKS: Record<string, string> = {
   dwg: 'dwg',
 }
 
+const SOLID_TASKS = new Set(['occt', 'fcstd', 'fusion', 'parasolid', 'sldasm'])
+
 const lanes = {
   interactive: new WorkerClient(modelWorker, 'model reader'),
   background: new WorkerClient(modelWorker, 'background model reader'),
@@ -154,6 +156,7 @@ async function readModel(
 ) {
   const task = TASKS[file.ext]
   if (task === 'occt' && file.size > OCCT_LIMIT) throw tooLarge(file.size)
+  if (SOLID_TASKS.has(task)) client.call('warm', {}, { signal: controller.signal }).catch(() => undefined)
   const bytes = await source.read(file.path, {
     signal: controller.signal,
     onProgress: (loaded, total) => notify(total ? loaded / total : null, 'Downloading'),

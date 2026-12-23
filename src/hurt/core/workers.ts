@@ -7,6 +7,9 @@ export function startWorker(url: string, name: string) {
 
 const STALL_MS = 5 * 60 * 1000
 
+// What one worker has prepared that later ones can start from, such as compiled wasm. The page only passes it on.
+const handedOver: Record<string, unknown> = {}
+
 export function readableError(error: unknown) {
   if (error instanceof Error) return error.message
   if (typeof error === 'string') return error
@@ -112,8 +115,10 @@ export class WorkerClient {
         partial?: unknown
         result?: unknown
         error?: string
+        handOver?: Record<string, unknown>
       }>,
     ) => {
+      if (event.data.handOver) return void Object.assign(handedOver, event.data.handOver)
       const { id, ready, ok, progress, expect, partial, result, error } = event.data
       if (ready) {
         started = true
@@ -139,6 +144,7 @@ export class WorkerClient {
       if (this.#worker === worker) this.#stop(message)
       else worker.terminate()
     }
+    worker.postMessage({ handOver: handedOver })
     this.#worker = worker
     return worker
   }
@@ -150,8 +156,15 @@ type Handler = (
   partial: (value: unknown, transfer?: Transferable[]) => void,
 ) => Promise<{ result: unknown; transfer?: Transferable[] }>
 
+export const received: Record<string, unknown> = {}
+
+export function handOver(prepared: Record<string, unknown>) {
+  self.postMessage({ handOver: prepared })
+}
+
 export function serveWorker(handlers: Record<string, Handler>) {
   self.onmessage = async (event: MessageEvent<{ id: number; type: string } & Record<string, unknown>>) => {
+    if (event.data.handOver) return void Object.assign(received, event.data.handOver)
     const { id, type, ...payload } = event.data
     const progress = (message: string, expect?: number) => self.postMessage({ id, progress: message, expect })
     const partial = (value: unknown, transfer: Transferable[] = []) =>
