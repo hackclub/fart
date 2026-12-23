@@ -14,6 +14,8 @@ occt/build.sh native      # static libraries for step2glb, in occt/work/native
 occt/build.sh wasm        # occt-import-js.js/.wasm, in occt/work/wasm/dist (needs Docker)
 ```
 
+The browser build is compiled for speed (`-O2`), except for the toolkits listed in `wasm/small-toolkits.cmake`, which take next to none of the reading time and are compiled for size.
+
 The Dockerfile runs the native build in its own stage, so it only recompiles when `occt/` changes. The wasm build is slow and needs Emscripten, so its output is committed in `src/hurt/vendor/occt/`; rebuild and copy it there after changing a patch or `wasm/`.
 
 ## Changing OpenCascade

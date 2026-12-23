@@ -56,9 +56,10 @@ case "$target" in
     # OCC_CONVERT_SIGNALS turns signals into exceptions with setjmp/longjmp, which wasm has no use for and which
     # breaks linking alongside wasm exceptions.
     occt "$here/work/wasm" "TKDESTEP;TKDEIGES;TKMesh" emcmake \
-      -DCMAKE_CXX_FLAGS="-fwasm-exceptions -UOCC_CONVERT_SIGNALS" -DCMAKE_CXX_FLAGS_RELEASE=-Oz
+      -DCMAKE_CXX_FLAGS="-fwasm-exceptions -UOCC_CONVERT_SIGNALS" -DCMAKE_CXX_FLAGS_RELEASE="-O2 -fno-PIC" \
+      -DCMAKE_PROJECT_INCLUDE="$here/wasm/small-toolkits.cmake"
     emcmake cmake -S "$here/wasm" -B "$here/work/wasm/importer" -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_CXX_FLAGS_RELEASE=-Oz -DOpenCASCADE_DIR="$here/work/wasm/lib/cmake/opencascade" >/dev/null
+      -DCMAKE_CXX_FLAGS_RELEASE=-O2 -DOpenCASCADE_DIR="$here/work/wasm/lib/cmake/opencascade" >/dev/null
     cmake --build "$here/work/wasm/importer" -j "${OCCT_JOBS:-$(nproc)}"
     mkdir -p "$here/work/wasm/dist"
     cp "$here/work/wasm/importer/occt-import-js.js" "$here/work/wasm/importer/occt-import-js.wasm" "$here/work/wasm/dist/"
