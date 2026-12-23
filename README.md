@@ -10,7 +10,8 @@ FART started as the file viewer reviewers use in [Fabricate](https://fabricate.h
 
 - Files are parsed in the browser, in Web Workers. Bytes come straight from `raw.githubusercontent.com` (and `media.githubusercontent.com` for Git LFS), or from the GitLab and Codeberg APIs (`src/hurt/core/hosts.ts`), and are cached in IndexedDB. Files are prepared in the background so they open instantly.
 - The Node server (`server/`) serves the built app and a small JSON API that reads file lists, commits and diffs from each host's API (`server/github.ts`, `gitlab.ts`, `forgejo.ts`, picked by `server/repos.ts`), with an in-memory cache and per-IP rate limits. Only public repositories are opened. Repositories on other hosts answer at `/api/repos/<host>/<path>/-/<action>`.
-- STEP/IGES/BREP files too large for the in-browser OpenCascade reader are converted to GLB on the server by `vendor/step2glb`, one at a time, under a memory cap (`CONVERT_MEMORY_MB`, 3 GB by default).
+- STEP/IGES/BREP files too large for the in-browser OpenCascade reader are read on the server, one at a time, under a memory cap. The server runs the same reader (`src/reader`, with OpenCascade as the native `vendor/step2mesh`), so nothing is lost; if it can't, `vendor/step2glb` converts the file to GLB (`CONVERT_MEMORY_MB`, 3 GB by default).
+- Models are read once for everybody: the server keeps finished STEP/IGES/BREP models under the file's git blob id (`server/models.ts`) and serves them from `/models/…`. The app asks for one while it reads the file itself and takes whichever is first. A file that took a browser over three seconds is left for the server to read when it is idle. Raise `MODEL_VERSION` in `src/modelStore.ts` when a reader change should have models read again.
 - **Checks** in the KiCad viewer runs KiCad's own DRC and ERC (`kicad-cli`) on the design. The server (`server/checks.ts`) downloads the board, schematic sheets, `.kicad_pro` and `.kicad_dru`, one design at a time, and posts them to the KiCad worker (`server/kicad.ts`), which runs in its own deployment and keeps each report for a week. Library checks are dropped, because the worker has no KiCad libraries.
 
 ## Themes
@@ -30,7 +31,7 @@ npm run dev            # Vite on :5173, proxies /api to :3000
 
 Checks need the KiCad worker: `docker build --target kicad -t fart-kicad . && docker run -p 3001:3000 fart-kicad`, then set `KICAD_URL=http://localhost:3001`.
 
-Server-side conversion needs `step2glb`: build it with `sh vendor/step2glb/build.sh <output>` (needs OpenCascade's development packages) and set `STEP2GLB_PATH`. Without it, large models show an error instead.
+Server-side conversion needs `step2glb`: build it with `sh vendor/step2glb/build.sh <output>` (needs OpenCascade's development packages) and set `STEP2GLB_PATH`. Without it, large models show an error instead. `step2mesh` is built the same way with `vendor/step2mesh/build.sh` and `STEP2MESH_PATH`, and needs `npm run build` for `reader/main.js`.
 
 `npm run check` type-checks, `npm run format` formats, `npm run build` builds `dist/`, and `npm start` serves it.
 

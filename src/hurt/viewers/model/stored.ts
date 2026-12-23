@@ -61,7 +61,11 @@ export async function storedOr(
     if (performance.now() - started > WORTH_STORING_MS) void source.prepare?.(file.path).catch(() => undefined)
     return model
   })
-  const stored = fetchStored(url, reading.signal, () => (hit = true)).then(async (model) => {
+  const onHit = () => {
+    hit = true
+    notify(null, 'Downloading')
+  }
+  const stored = fetchStored(url, reading.signal, onHit).then(async (model) => {
     if (!model) throw new Error('not stored')
     await keep(model)
     return model

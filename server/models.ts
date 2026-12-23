@@ -21,9 +21,12 @@ const READER = resolve(import.meta.dirname, '../reader/main.js')
 const STORE_DIR = process.env.MODEL_STORE_DIR ?? join(tmpdir(), 'fart-models')
 const STORE_LIMIT = Number(process.env.MODEL_STORE_MB ?? 2048) * MB
 const MEMORY_LIMIT = Number(process.env.MODEL_MEMORY_MB ?? 2048) * MB
+const NODE_MEMORY = 256 * MB
 const MAX_WAITING = Number(process.env.MODEL_QUEUE_LIMIT ?? 20)
 const TIMEOUT_MS = 5 * 60 * 1000
 const FAILED_MS = 60 * 60 * 1000
+const MEMORY_WAIT_MS = 15_000
+const BUSY = 'The server is busy with other models.'
 const IDLE_CHECK_MS = 1000
 const CHILD_ENV = ['PATH', 'LANG', 'LC_ALL', 'STEP2MESH_PATH']
 
@@ -41,6 +44,7 @@ interface Job {
   path: string
   blob: string
   urgent: boolean
+  evicted: boolean
   message: string
   finished: Promise<void>
   finish: () => void
@@ -54,7 +58,7 @@ let timer: NodeJS.Timeout | null = null
 let stopping = false
 
 export function available() {
-  return existsSync(READER) && !!process.env.STEP2MESH_PATH
+  return existsSync(READER) && existsSync(process.env.STEP2MESH_PATH ?? '')
 }
 
 // The stored model a request path names, with its encoding, or null.
@@ -78,13 +82,15 @@ export function prepare(files: RepoFiles, sha: string, path: string, blob: strin
   if (failed && failed.until > Date.now()) return { state: 'failed', error: failed.error }
   let job = find(key)
   if (!job) {
-    if (!urgent && waiting.length >= MAX_WAITING) return { state: 'waiting', message: 'The server is busy' }
+    if (waiting.filter((other) => other.urgent === urgent).length >= MAX_WAITING)
+      return { state: 'failed', error: BUSY }
     let finish = () => undefined as void
     const finished = new Promise<void>((done) => (finish = done))
-    job = { key, files, sha, path, blob, urgent, message: 'Waiting for the server', finished, finish }
+    job = { key, files, sha, path, blob, urgent, evicted: false, message: 'Waiting for the server', finished, finish }
     waiting.push(job)
   }
   job.urgent ||= urgent
+  if (urgent && current && !current.urgent) evict(current)
   pump()
   return { state: job === current ? 'working' : 'waiting', message: job.message, url }
 }
@@ -124,8 +130,16 @@ function pump() {
   current = job
   void run(job).finally(() => {
     current = null
+    if (job.evicted && !stopping && !stored(storedPath(job.blob, job.path))) waiting.push({ ...job, evicted: false })
+    else job.finish()
     pump()
   })
+}
+
+// Work nobody is waiting for makes way, and is done again later.
+function evict(job: Job) {
+  job.evicted = true
+  kill()
 }
 
 function idle() {
@@ -137,23 +151,23 @@ async function run(job: Job) {
   const dir = await mkdtemp(join(tmpdir(), 'fart-read-'))
   const reservation = memory.reserve(MEMORY_LIMIT, () => memory.rss(child?.pid))
   const started = Date.now()
-  let evicted = false
-  // Work nobody is waiting for gives its memory back as soon as something else needs it.
   const watch = setInterval(() => {
-    if (job.urgent || !child || !memory.short()) return
-    evicted = true
-    kill()
+    if (!job.urgent && child && memory.short()) evict(job)
   }, IDLE_CHECK_MS)
   try {
     job.message = 'Downloading the file on the server'
     const input = join(dir, `model.${extensionOf(path)}`)
     await conversion.download(files, sha, path, input)
     if (!(await matches(input, job.blob))) throw new conversion.Failure('The file does not match its blob id.')
+    // Whoever is waiting can read the file without the server, and may be a model tab holding the memory itself.
+    const until = Date.now() + MEMORY_WAIT_MS
     while (!memory.admit(reservation)) {
-      if (stopping) return
+      if (stopping || job.evicted) return
+      if (Date.now() > until) return remember(key, BUSY, MEMORY_WAIT_MS)
       job.message = 'Waiting for memory on the server'
       await new Promise((done) => setTimeout(done, IDLE_CHECK_MS))
     }
+    if (stopping || job.evicted) return
     const output = join(dir, 'model.bin.br')
     await read(job, input, output, dir)
     await mkdir(STORE_DIR, { recursive: true })
@@ -162,20 +176,32 @@ async function run(job: Job) {
     const { size } = await stat(join(STORE_DIR, `${key}.br`))
     log('model_stored', { repo: files.repo, path, size, ms: Date.now() - started, urgent: job.urgent })
   } catch (error) {
-    if (stopping || evicted) return
-    const message = error instanceof conversion.Failure ? error.message : 'The server could not read this model.'
-    failures.set(key, { error: message, until: Date.now() + FAILED_MS })
+    if (stopping || job.evicted) return
+    remember(
+      key,
+      error instanceof conversion.Failure ? error.message : 'The server could not read this model.',
+      FAILED_MS,
+    )
     log('model_store_error', { repo: files.repo, path, error: error instanceof Error ? error.message : String(error) })
   } finally {
     clearInterval(watch)
     reservation.release()
     await rm(dir, { recursive: true, force: true })
-    job.finish()
   }
 }
 
+function remember(key: string, error: string, ms: number) {
+  const now = Date.now()
+  for (const [old, failed] of failures) if (failed.until <= now) failures.delete(old)
+  failures.set(key, { error, until: now + ms })
+}
+
 function read(job: Job, input: string, output: string, dir: string) {
-  const env: Record<string, string> = { HOME: dir, TMPDIR: dir, READER_MEMORY_MB: String(MEMORY_LIMIT / MB) }
+  const env: Record<string, string> = {
+    HOME: dir,
+    TMPDIR: dir,
+    READER_MEMORY_MB: String((MEMORY_LIMIT - NODE_MEMORY) / MB),
+  }
   for (const name of CHILD_ENV) if (process.env[name] !== undefined) env[name] = process.env[name]
   const args = [process.execPath, READER, 'occt', extensionOf(job.path), 'model', input, output]
   return new Promise<void>((done, fail) => {
