@@ -1,0 +1,100 @@
+import pieceWorker from './piece.worker.ts?worker&url'
+import { startWorker } from '../../../core/workers'
+import type { PieceJob, PieceReply, ShapePlaces } from './piece.worker'
+
+const HEAP_LIMIT = 700e6
+
+interface Job {
+  id: number
+  message: { type: 'read' | 'mesh' } & PieceJob
+  resolve: (result: unknown) => void
+  reject: (error: Error) => void
+}
+
+interface Seat {
+  worker: Worker
+  jobs: Map<number, Job>
+  busy: boolean
+  retired: boolean
+}
+
+export class PiecePool {
+  #seats: Seat[] = []
+  #queue: Job[] = []
+  #places: ShapePlaces[] | null = null
+  #nextId = 0
+  #closed = false
+
+  constructor(
+    private readonly size: number,
+    private readonly module: WebAssembly.Module,
+  ) {}
+
+  run<T>(type: 'read' | 'mesh', job: PieceJob, first = false) {
+    return new Promise<T>((resolve, reject) => {
+      const entry: Job = { id: ++this.#nextId, message: { type, ...job }, resolve: resolve as Job['resolve'], reject }
+      if (first) this.#queue.unshift(entry)
+      else this.#queue.push(entry)
+      this.#next()
+    })
+  }
+
+  place(places: ShapePlaces[]) {
+    this.#places = places
+    for (const { worker } of this.#seats) worker.postMessage({ type: 'places', places })
+  }
+
+  close() {
+    this.#closed = true
+    for (const { worker } of this.#seats) worker.terminate()
+    this.#seats = []
+  }
+
+  #next() {
+    while (this.#queue.length > 0 && !this.#closed) {
+      const active = this.#seats.filter((seat) => !seat.retired)
+      const seat = active.find((seat) => !seat.busy) ?? (active.length < this.size ? this.#open() : null)
+      if (!seat) return
+      const job = this.#queue.shift()!
+      seat.busy = true
+      seat.jobs.set(job.id, job)
+      const { file } = job.message
+      seat.worker.postMessage({ id: job.id, ...job.message }, [file.buffer as ArrayBuffer])
+    }
+  }
+
+  #open() {
+    const worker = startWorker(pieceWorker, 'STEP piece reader')
+    const seat: Seat = { worker, jobs: new Map(), busy: false, retired: false }
+    worker.onmessage = ({ data }: MessageEvent<PieceReply>) => this.#reply(seat, data)
+    worker.onerror = (event) => {
+      event.preventDefault()
+      this.#drop(seat, new Error(event.message || 'A STEP piece reader crashed.'))
+    }
+    worker.postMessage({ type: 'start', module: this.module })
+    if (this.#places) worker.postMessage({ type: 'places', places: this.#places })
+    this.#seats.push(seat)
+    return seat
+  }
+
+  #reply(seat: Seat, reply: PieceReply) {
+    if (reply.type === 'free') {
+      seat.busy = false
+      seat.retired ||= reply.heap > HEAP_LIMIT
+    } else {
+      const job = seat.jobs.get(reply.id)
+      seat.jobs.delete(reply.id)
+      if (reply.type === 'done') job?.resolve(reply.result)
+      else job?.reject(new Error(reply.error))
+    }
+    if (seat.retired && seat.jobs.size === 0) this.#drop(seat)
+    this.#next()
+  }
+
+  #drop(seat: Seat, error?: Error) {
+    seat.worker.terminate()
+    this.#seats = this.#seats.filter((other) => other !== seat)
+    for (const job of seat.jobs.values()) job.reject(error ?? new Error('A STEP piece reader stopped.'))
+    this.#next()
+  }
+}

@@ -9,7 +9,7 @@ export interface StepOrigin {
 
 type Version = (signature: string) => string | null
 
-const HEADER_BYTES = 16384
+export const HEADER_BYTES = 16384
 
 const version =
   (pattern: RegExp, format = (m: RegExpMatchArray) => m[1]): Version =>

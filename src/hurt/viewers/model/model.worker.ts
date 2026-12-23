@@ -11,11 +11,20 @@ import { solidworksSections } from '../cadsource/solidworks'
 import { readDwg } from '../dwg/read'
 import { hasTessellatedFaces, isFacetedStep, readFacetedStep, readTessellatedStep } from './stepMesh'
 import { stepFacts } from './stepFacts'
-import { stepOrigin, type StepOrigin } from './stepHeader'
+import { HEADER_BYTES, stepOrigin, type StepOrigin } from './stepHeader'
+import { readStepInPieces } from './step/split'
 import { readThreeMf, THREEMF_UNSUPPORTED, threeMfModel } from './threemf'
 import { partialSender, type OnPartial } from './partial'
 import { wireIndices } from './wire'
-import { loadOcct, meshParams, partsFromOcct, readInTurn, unmeshed, type OcctFormat } from './occt'
+import {
+  loadOcct,
+  meshParams,
+  partsFromOcct,
+  readInTurn,
+  RETRY_DEFLECTION,
+  unmeshed,
+  type OcctFormat,
+} from './occt'
 import { BodyPool } from './pool'
 import type { BodyJob, MeshedBody } from './body'
 import {
@@ -52,6 +61,8 @@ function appearance(shape: { colour: number[] | null; faceColours: (number[] | n
   const colors = shape.faceColours.map((colour) => packColor(colour ?? shape.colour))
   return colors.some((color) => color !== null) ? colors : null
 }
+
+const SPLIT_BYTES = 4e6
 
 const READ_MS = { base: 180, megabyte: 180, megabyteSquared: 3.2 }
 const READ_MS_EACH: Record<string, number> = {
@@ -97,12 +108,42 @@ const OCCT_FORMATS: Record<string, OcctFormat> = {
   brp: 'brep',
 }
 
+async function readSplit(
+  content: Uint8Array,
+  progress: (message: string, expect?: number) => void,
+  partial: OnPartial,
+) {
+  if (content.byteLength < SPLIT_BYTES) return null
+  const origin = stepOrigin(new TextDecoder().decode(content.subarray(0, HEADER_BYTES)))
+  progress('Tessellating solids')
+  partial(outlineOf(origin))
+  const split = await readStepInPieces(content, meshParams(content.byteLength), RETRY_DEFLECTION, partial).catch(
+    (error) => {
+      console.warn('[hurt] Reading this STEP file whole, because it could not be read in pieces.', error)
+      return null
+    },
+  )
+  if (!split || split.parts.length === 0) return null
+  const { parts, root, failed, total } = split
+  return finishModel(parts, root, {
+    unit: 'mm',
+    upAxis: uprightAxis(parts, origin),
+    info: exportedFrom(origin),
+    warnings: failedWarnings(failed, total),
+  })
+}
+
+const failedWarnings = (failed: number, total: number) =>
+  failed > 0 ? [`${failed} of ${total} shapes could not be turned into triangles and are missing.`] : []
+
 async function readOcct(
   { bytes, ext }: Record<string, unknown>,
   progress: (message: string, expect?: number) => void,
   partial: OnPartial,
 ) {
   const content = new Uint8Array(bytes as ArrayBuffer)
+  const split = ext === 'step' || ext === 'stp' ? await readSplit(content, progress, partial) : null
+  if (split) return split
   const { faceted, origin, expect } = ext === 'step' || ext === 'stp' ? readStepText(content) : {}
   if (faceted) {
     progress('Finding edges')
@@ -147,7 +188,7 @@ async function readOcct(
       unit: 'mm',
       upAxis: uprightAxis(parts, origin),
       info: exportedFrom(origin),
-      warnings: failed > 0 ? [`${failed} of ${total} shapes could not be turned into triangles and are missing.`] : [],
+      warnings: failedWarnings(failed, total),
     },
     'This file has no solid geometry in it, so the export is empty.',
   )
