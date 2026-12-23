@@ -5,6 +5,8 @@ import { formatBytes } from '../core/format'
 import { Failure, Gate, Toolbar } from '../ui/parts'
 import { useObjectUrl } from './ImageViewer'
 
+const STREAM_BYTES = 2 * 1024 * 1024
+
 const MIME: Record<string, string> = {
   mp4: 'video/mp4',
   m4v: 'video/mp4',
@@ -23,12 +25,21 @@ const MIME: Record<string, string> = {
 export default function MediaViewer({ file, source }: ViewerProps) {
   const [broken, setBroken] = useState(false)
   const [audioOnly, setAudioOnly] = useState(false)
+  const [refused, setRefused] = useState(false)
+  const stream = (!refused && file.size > STREAM_BYTES && source.rawUrl?.(file.path)) || null
   const state = useLoad(
-    ({ signal, progress }) =>
-      source.read(file.path, { signal, onProgress: (l, t) => progress(t ? l / t : null, 'Downloading') }),
-    [source.id, file.path],
+    async ({ signal, progress }) =>
+      stream
+        ? null
+        : source.read(file.path, { signal, onProgress: (l, t) => progress(t ? l / t : null, 'Downloading') }),
+    [source.id, file.path, stream],
   )
-  const url = useObjectUrl(state.status === 'ready' ? state.value : null, MIME[file.ext] ?? 'application/octet-stream')
+  const saved = useObjectUrl(
+    state.status === 'ready' ? state.value : null,
+    MIME[file.ext] ?? 'application/octet-stream',
+  )
+  const url = stream ?? saved
+  const failed = () => (stream ? setRefused(true) : setBroken(true))
   const video = file.kind === 'video' && !audioOnly
 
   return (
@@ -46,11 +57,11 @@ export default function MediaViewer({ file, source }: ViewerProps) {
                     src={url}
                     controls
                     preload="metadata"
-                    onError={() => setBroken(true)}
+                    onError={failed}
                     onLoadedMetadata={(e) => setAudioOnly(!e.currentTarget.videoWidth && !e.currentTarget.videoHeight)}
                   />
                 ) : (
-                  <audio src={url} controls preload="metadata" onError={() => setBroken(true)} />
+                  <audio src={url} controls preload="metadata" onError={failed} />
                 )}
               </div>
             )
