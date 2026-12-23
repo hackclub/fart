@@ -10,13 +10,16 @@ export interface Stage {
 
 const UNSEEN = { value: 0 }
 const UNSEEN_COLOR = { value: new THREE.Color() }
+const KEEP_MS = 5 * 60 * 1000
 let spare: Stage | null = null
+let expiry = 0
 let stages = 0
 
 // Starting WebGL, lighting the room and compiling shaders takes longer than showing most models, so one renderer
-// is kept between files.
+// is kept between files for a while.
 export function takeStage() {
   const stage = spare
+  window.clearTimeout(expiry)
   spare = null
   if (stage?.renderer.getContext().isContextLost()) destroy(stage)
   else if (stage) return stage
@@ -30,14 +33,22 @@ export function returnStage(stage: Stage) {
   renderer.domElement.style.cursor = ''
   renderer.setSize(1, 1, false)
   renderer.renderLists.dispose()
+  keep(stage)
+}
+
+function keep(stage: Stage) {
   spare = stage
+  expiry = window.setTimeout(() => {
+    spare = null
+    destroy(stage)
+  }, KEEP_MS)
 }
 
 export function prepareStage() {
   if (stages > 0) return
   const later = window.requestIdleCallback ?? ((run: () => void) => window.setTimeout(run, 200))
   later(() => {
-    if (stages === 0) spare = createStage()
+    if (stages === 0) keep(createStage())
   })
 }
 
