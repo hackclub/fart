@@ -1,21 +1,19 @@
-// Downloads for what the person opened go first: while one runs, prefetching stops taking data.
+// Downloads for what the person opened go first; prefetching makes way for them.
 const wanted = new Map<string, number>()
-let waiting: (() => void)[] = []
+const listeners = new Set<() => void>()
 
-function wake() {
-  const woken = waiting
-  waiting = []
-  woken.forEach((resume) => resume())
+function changed() {
+  for (const listener of [...listeners]) listener()
 }
 
 export function want(key: string) {
   wanted.set(key, (wanted.get(key) ?? 0) + 1)
-  wake()
+  changed()
   return () => {
     const left = (wanted.get(key) ?? 1) - 1
     if (left) wanted.set(key, left)
     else wanted.delete(key)
-    wake()
+    changed()
   }
 }
 
@@ -27,6 +25,20 @@ export function mustWait(key: string) {
   return wanted.size > 0 && !wanted.has(key)
 }
 
-export async function turn(key = '') {
-  while (mustWait(key)) await new Promise<void>((resolve) => waiting.push(resolve))
+export function onTurnChange(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+export function turn(key = '') {
+  if (!mustWait(key)) return Promise.resolve()
+  return new Promise<void>((resolve) => {
+    const stop = onTurnChange(() => {
+      if (mustWait(key)) return
+      stop()
+      resolve()
+    })
+  })
 }

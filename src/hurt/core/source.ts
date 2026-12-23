@@ -5,7 +5,7 @@ import { makeFile } from './classify'
 import { formatBytes } from './format'
 import { isHiddenPath, openArchive, type Archive } from './archive'
 import { repoHost } from './hosts'
-import { isWanted, mustWait, turn, want } from './turns'
+import { isWanted, mustWait, onTurnChange, turn, want } from './turns'
 
 const LFS_POINTER = 'version https://git-lfs.github.com/spec/'
 const POINTER_MIN = 100
@@ -16,6 +16,8 @@ const LINK_DEPTH = 4
 const BYTE_CACHE_LIMIT = 200 * 1024 * 1024
 const HEAD_THRESHOLD = 1024 * 1024
 const STALL_MS = 30 * 1000
+const WORTH_DROPPING = 512 * 1024
+const GRACE_MS = 200
 
 const inflight = new Map<string, Promise<ArrayBuffer>>()
 
@@ -370,28 +372,40 @@ async function download(
   oid?: string | null,
   early?: EarlyResponse | null,
 ): Promise<ArrayBuffer> {
-  const notify = (loaded: number, total: number) => listeners.get(key)?.forEach((listener) => listener(loaded, total))
+  await turn(key)
+  let loaded = 0
+  let gaveWay = false
+  const notify = (bytes: number, total: number) => {
+    loaded = bytes
+    listeners.get(key)?.forEach((listener) => listener(bytes, total))
+  }
   const controller = new AbortController()
+  if (early) controller.signal.addEventListener('abort', early.cancel, { once: true })
   let idle = 0
   const touch = () => {
     window.clearTimeout(idle)
     idle = window.setTimeout(() => controller.abort(), STALL_MS)
   }
-  const myTurn = async () => {
-    if (mustWait(key)) {
-      window.clearTimeout(idle)
-      await turn(key)
-    }
-    touch()
+  touch()
+  // Not reading a response doesn't stop it: the browser goes on receiving megabytes. So a background download with
+  // most of its bytes still to come is dropped, unless what the person opened arrives at once, and starts again after.
+  let grace = 0
+  const giveWay = () => {
+    const left = (expected ?? 0) - loaded
+    if (!mustWait(key) || left < WORTH_DROPPING || left < loaded) return
+    gaveWay = true
+    controller.abort()
   }
-  if (early) controller.signal.addEventListener('abort', early.cancel, { once: true })
-  await myTurn()
+  const unsubscribe = onTurnChange(() => {
+    window.clearTimeout(grace)
+    if (mustWait(key)) grace = window.setTimeout(giveWay, GRACE_MS)
+  })
   try {
     const priority = isWanted(key) ? 'high' : 'low'
     const response = await (early?.response ?? fetch(url, { credentials: 'omit', priority, signal: controller.signal }))
     if (!response.ok) throw new HurtError(`${site} answered ${response.status} for this file.`, response.status)
     const bytes = response.body
-      ? await collect(response.body, expected ?? 0, myTurn, notify)
+      ? await collect(response.body, expected ?? 0, touch, notify)
       : await response.arrayBuffer()
     if (expected !== undefined && bytes.byteLength !== expected)
       throw new HurtError(
@@ -401,17 +415,22 @@ async function download(
       throw new HurtError(`${site} sent a file that does not match its Git LFS checksum. Try again.`)
     return bytes
   } catch (error) {
-    if (controller.signal.aborted) throw new HurtError(`${site} stopped sending this file. Try again.`)
-    throw error
+    if (!gaveWay) {
+      if (controller.signal.aborted) throw new HurtError(`${site} stopped sending this file. Try again.`)
+      throw error
+    }
   } finally {
     window.clearTimeout(idle)
+    window.clearTimeout(grace)
+    unsubscribe()
   }
+  return download(site, key, url, expected, oid)
 }
 
 async function collect(
   body: ReadableStream<Uint8Array>,
   expected: number,
-  myTurn: () => Promise<void>,
+  touch: () => void,
   notify: (loaded: number, total: number) => void,
 ) {
   const reader = body.getReader()
@@ -421,7 +440,7 @@ async function collect(
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break
-    await myTurn()
+    touch()
     if (loaded + value.byteLength > capacity) {
       capacity = Math.max(capacity * 2, loaded + value.byteLength)
       const grown = new Uint8Array(capacity)

@@ -97,7 +97,7 @@ function rerank(id: string, rank: number) {
   queue.sort((a, b) => a.rank - b.rank)
 }
 
-export function preprocess(source: FileSource, rank = 0) {
+export function preprocess(source: FileSource, rank = 0, open?: string) {
   if (rank === 0) for (const [id, r] of planned) if (id !== source.id && r === 0) rerank(id, STALE_RANK)
   const previous = planned.get(source.id)
   if (previous !== undefined) {
@@ -107,7 +107,7 @@ export function preprocess(source: FileSource, rank = 0) {
   planned.set(source.id, rank)
   if (rank === 0) warmModels(source)
   void Promise.all([Promise.resolve(source.resolveSizes?.()).catch(() => undefined), sniffPages(source)]).then(() =>
-    plan(source),
+    plan(source, open),
   )
 }
 
@@ -134,15 +134,15 @@ async function sniffPages(source: FileSource) {
 }
 
 // The same source, but its downloads give way to whatever the person opens.
-function inBackground(source: FileSource): FileSource {
+function inBackground(source: FileSource, open?: string): FileSource {
   return {
     ...source,
-    read: (path, options) => source.read(path, { ...options, background: true }),
+    read: (path, options) => source.read(path, { ...options, background: path !== open }),
   }
 }
 
-function plan(opened: FileSource) {
-  const source = inBackground(opened)
+function plan(original: FileSource, open?: string) {
+  const source = inBackground(original, open)
   const rank = planned.get(source.id) ?? 0
   const pinned = pinnedGroups(source.files).flatMap((g) => g.files.filter((f) => !f.hidden).map((f) => f.file))
   const rest = source.files
@@ -195,8 +195,8 @@ function plan(opened: FileSource) {
           const { canPrepareModel, needsThree, prepareModel } = await import('../viewers/model/load')
           void import('../viewers/model/stage').then((stage) => stage.prepareStage())
           if (!canPrepareModel(file)) return source.read(file.path)
-          return prepareModel(source, file, { lane: 'background' }).catch((error: unknown) =>
-            needsThree(error) ? source.read(file.path) : Promise.reject(error),
+          return prepareModel(source, file, { lane: file.path === open ? 'interactive' : 'background' }).catch(
+            (error: unknown) => (needsThree(error) ? source.read(file.path) : Promise.reject(error)),
           )
         },
       })

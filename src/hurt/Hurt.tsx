@@ -77,7 +77,7 @@ function Browser({
 
   useEffect(() => {
     if (selection) preloadViewers([selection.file.kind])
-    preprocess(source, 0)
+    preprocess(source, 0, selection?.file.path)
     const rest = window.setTimeout(
       () => void turn().then(() => preloadViewers(new Set(source.files.map((f) => f.kind)))),
       1000,

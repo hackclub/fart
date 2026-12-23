@@ -5,6 +5,7 @@ import type { FileSource, HurtFile } from '../../types'
 import { cacheGet, cachePut, sizeOf } from '../../core/cache'
 import { CPU_SLOTS, personFirst } from '../../core/slots'
 import { contentKey } from '../../core/source'
+import { want } from '../../core/turns'
 import { WorkerClient } from '../../core/workers'
 import { formatBytes } from '../../core/format'
 import { importWithThree } from './meshImport'
@@ -18,6 +19,7 @@ import { resolveReference } from '../cadsource/load'
 const VERSION = 20
 const RESTART_AFTER_BYTES = 20e6
 const SPARE_RESTART_AFTER_BYTES = 6e6
+const READER_WAIT_MS = 30 * 1000
 const SLOW_BYTES = 30e6
 const SPEED_KEY = 'hurt:read-speed'
 const SERVER_MS_PER_MB = 1000
@@ -101,11 +103,12 @@ export function canPrepareModel(file: HurtFile) {
 }
 
 // Loads the STEP reader ahead of the file that needs it. The page asks for the wasm itself, or it would wait for
-// the worker's script; the worker then finds it in the browser's cache.
+// the worker's script; the worker then finds it in the browser's cache. Prefetching waits until it is there.
 export function warmReader() {
-  void fetch(occtWasm, { priority: 'low' })
+  void fetch(occtWasm, { signal: AbortSignal.timeout(READER_WAIT_MS) })
     .then((response) => response.arrayBuffer())
     .catch(() => undefined)
+    .finally(want('reader'))
   lanes.interactive.call('warm', {}).catch(() => undefined)
 }
 
