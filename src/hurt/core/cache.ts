@@ -19,6 +19,8 @@ const WRITE_WITHIN_MS = 3000
 const memory = new Map<string, { value: unknown; size: number }>()
 // Results on their way to disk, which may be too big to keep in memory after that.
 const writing = new Map<string, unknown>()
+// The page reads a repository's models ahead, often while the viewer asks for the same one.
+const reads = new Map<string, Promise<unknown>>()
 let memoryBytes = 0
 const deviceGb = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8
 const memoryBudget = Math.min(768, Math.max(128, deviceGb * 48)) * 1024 * 1024
@@ -79,6 +81,12 @@ export async function cacheGet<T>(key: string): Promise<T | undefined> {
     return hot.value as T
   }
   if (writing.has(key)) return writing.get(key) as T
+  const reading = reads.get(key) ?? readDisk(key).finally(() => reads.delete(key))
+  reads.set(key, reading)
+  return reading as Promise<T | undefined>
+}
+
+async function readDisk<T>(key: string): Promise<T | undefined> {
   const db = await open()
   if (!db) return undefined
   try {
