@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useDeferredValue, useMemo, useState, type ReactNode } from 'react'
 import type { ParseResult } from 'papaparse'
 import type { ViewerProps } from '../types'
 import { useLoad } from '../core/useLoad'
@@ -10,6 +10,7 @@ import { Gate, Toolbar } from '../ui/parts'
 import type { Sheet } from './office/xls'
 
 const ROW_LIMIT = 5000
+const FIRST_ROWS = 200
 const EXCEL_COLUMNS = 16384
 const LINK = /\b(?:https?:\/\/|www\.)[^\s<>"']+[^\s<>"'.,;:!?)\]]/gi
 
@@ -224,6 +225,7 @@ export default function TableViewer({ file, source }: ViewerProps) {
   const width = sheet ? Math.max(0, ...sheet.rows.map((r) => r.length)) : 0
   const hasHeader = !!sheet && sheet.rows.length > 1
   const body = sheet ? (hasHeader ? sheet.rows.slice(1) : sheet.rows) : []
+  const drawn = useDeferredValue(sheet, null) === sheet ? body : body.slice(0, FIRST_ROWS)
 
   return (
     <div className="hurt-table">
@@ -268,7 +270,7 @@ export default function TableViewer({ file, source }: ViewerProps) {
                   </thead>
                 )}
                 <tbody>
-                  {body.map((row, r) => (
+                  {drawn.map((row, r) => (
                     <tr key={r}>
                       <td className="hurt-grid__n">{r + 1}</td>
                       {Array.from({ length: width }, (_, c) => {
