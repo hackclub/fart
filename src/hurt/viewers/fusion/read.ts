@@ -2,7 +2,7 @@ import { isZip, openZip, type Archive, type ArchiveEntry } from '../../core/arch
 import { Acis } from '../acis/acis'
 import { Sab, SabError } from '../acis/sab'
 import type { Body } from '../brep/types'
-import type { JointKind, JointRange, PartLook } from '../model/analyze'
+import type { JointKind, JointRange, ModelSketch, PartLook } from '../model/analyze'
 import { StepWriter } from '../brep/step'
 import {
   contextKey,
@@ -31,6 +31,7 @@ const SEGMENT = /(^|\/)(FusionDesignSegmentType\d*|Design\d*)\/MetaStream\.dat$/
 const FUSION_MILLIMETRES = 10
 const MAX_DEPTH = 32
 const MAX_INSTANCES = 20_000
+const MAX_SKETCH_COPIES = 50
 const SKIP_COST = 0.6
 const MAX_ALIGNMENT = 4_000_000
 const MAX_REORDER = 400
@@ -91,6 +92,7 @@ export interface FusionModel {
   kinds: string[]
   times: (number | null)[]
   groups: DesignGroup[]
+  sketches: (ModelSketch | null)[]
   history: boolean
   joints: FusionJoint[]
 }
@@ -437,6 +439,7 @@ class Builder {
   readonly instances: FusionInstance[] = []
   readonly warnings = new Set<string>()
   readonly finals = new Map<string, number>()
+  readonly placements = new Map<number, (number[] | null)[]>()
   readonly occurrences = new Map<number, { path: string[]; matrix: number[] | null }>()
   private readonly parsed = new Map<string, Entity[]>()
   private readonly sabs = new Map<string, Sab>()
@@ -810,6 +813,7 @@ class Builder {
     const graph = design.design!
     const component = graph.components.get(id)
     if (!component || depth > MAX_DEPTH) return
+    if (design === this.top) this.placements.set(id, [...(this.placements.get(id) ?? []), at.matrix])
     const own = graph.componentAppearances.get(id)
     const ownTint = this.tint(design, own)
     const tint = ownTint ?? at.tint
@@ -988,6 +992,34 @@ function unit(vector: number[]) {
   return length > 0 ? vector.map((value) => value / length) : null
 }
 
+function sketchesOf(design: Design, placements: Builder['placements']): (ModelSketch | null)[] {
+  return design.timeline.map((_, step) => {
+    const drawing = design.drawings.get(step)
+    const copies = (drawing && placements.get(drawing.component)?.slice(0, MAX_SKETCH_COPIES)) ?? []
+    if (!drawing || !copies.length) return null
+    const own = drawing.matrix && columnMajor(drawing.matrix)
+    const matrices = copies.map((copy) => multiply(copy, own))
+    const segments: number[] = []
+    const ends = drawing.curves.map((curve) => {
+      for (const matrix of matrices)
+        for (let i = 0; i + 6 <= curve.length; i += 3)
+          for (const at of [i, i + 3])
+            segments.push(
+              ...moved(
+                matrix,
+                curve.slice(at, at + 3).map((value) => value * FUSION_MILLIMETRES),
+              ),
+            )
+      return segments.length / 6
+    })
+    return { segments: new Float32Array(segments), ends: new Uint32Array(ends), missing: drawing.missing }
+  })
+}
+
+function moved(m: number[] | null, [x, y, z]: number[]) {
+  return m ? [0, 1, 2].map((i) => m[i] * x + m[i + 4] * y + m[i + 8] * z + m[i + 12]) : [x, y, z]
+}
+
 function jointsOf(top: LoadedDesign, placements: Builder['occurrences']): FusionJoint[] {
   return (top.design?.joints ?? []).flatMap((joint) => {
     const side = (id: number | null) => (id === null ? { path: [], matrix: null } : placements.get(id))
@@ -1031,6 +1063,7 @@ export async function readFusion(bytes: ArrayBuffer, name: string): Promise<Fusi
     kinds: top.design?.kinds ?? [],
     times: top.design?.times ?? [],
     groups: top.design?.groups ?? [],
+    sketches: top.design ? sketchesOf(top.design, builder.placements) : [],
     history: top.design?.states.some(Boolean) ?? false,
     joints: jointsOf(top, builder.occurrences),
   }

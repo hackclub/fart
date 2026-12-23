@@ -17,7 +17,7 @@ import { formatBytes } from '../../core/format'
 import { loadModel, loadModelHistory } from './load'
 import { ModelScene, type Hit, type SectionState, type Snap, type ViewName } from './engine'
 import AssemblyTree from './AssemblyTree'
-import Timeline from './Timeline'
+import Timeline, { drawingTime } from './Timeline'
 import JointsPanel from './JointsPanel'
 import { carried, drivable, jointPoses, startDrag, type JointDrive } from './joints'
 import {
@@ -93,6 +93,7 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
   const [preview, setPreview] = useState(false)
   const [unitOverride, setUnitOverride] = useState<ModelUnit | null>(null)
   const [step, setStep] = useState<number | null>(null)
+  const playing = useRef(false)
   const [past, setPast] = useState<{ first: number; history: ModelHistory } | null>(null)
   const [pastStatus, setPastStatus] = useState<string | null>(null)
   const [activeJoint, setActiveJoint] = useState<number | null>(null)
@@ -132,6 +133,14 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
   }, [scene, state])
 
   const timeline = model?.timeline ?? null
+  const showStep = useCallback((to: number, play = false) => {
+    playing.current = play
+    setStep(to)
+  }, [])
+  useEffect(() => {
+    const sketch = step === null ? null : (timeline?.sketches[step] ?? null)
+    scene?.setSketch(sketch, playing.current ? drawingTime(sketch) : 0)
+  }, [scene, timeline, step])
   const joints = model?.joints ?? null
   const poses = useMemo(() => (joints && drives.size ? jointPoses(joints, drives) : new Map()), [joints, drives])
   useEffect(() => scene?.setPoses(poses), [scene, poses])
@@ -573,7 +582,7 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
             icon="clock"
             label="Design timeline"
             active={step !== null}
-            onClick={() => setStep((s) => (s === null ? timeline.steps.length - 1 : null))}
+            onClick={() => (step === null ? showStep(timeline.steps.length - 1) : setStep(null))}
           />
         )}
         {actions}
@@ -727,7 +736,7 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
           )}
         </div>
         {timeline && step !== null && !empty && (
-          <Timeline timeline={timeline} step={step} onStep={setStep} status={pastStatus} />
+          <Timeline timeline={timeline} step={step} onStep={showStep} status={pastStatus} />
         )}
       </div>
     </div>

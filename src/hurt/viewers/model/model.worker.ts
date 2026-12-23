@@ -650,6 +650,7 @@ async function readF3d({ bytes, name }: Record<string, unknown>, progress: (mess
           kinds: fusion.kinds,
           times: fusion.times,
           groups: fusion.groups,
+          sketches: fusion.sketches,
           appear,
           changed,
           ...(fusion.history ? { keys } : {}),

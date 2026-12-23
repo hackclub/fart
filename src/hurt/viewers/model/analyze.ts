@@ -89,11 +89,18 @@ export interface ModelData {
   joints?: ModelJoint[]
 }
 
+export interface ModelSketch {
+  segments: Float32Array
+  ends: Uint32Array
+  missing: number
+}
+
 export interface ModelTimeline {
   steps: string[]
   kinds: string[]
   times: (number | null)[]
   groups: { name: string; start: number; end: number }[]
+  sketches: (ModelSketch | null)[]
   appear: (number | null)[]
   changed: number[][]
   keys?: string[]

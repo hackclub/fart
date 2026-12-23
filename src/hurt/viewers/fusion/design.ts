@@ -21,6 +21,18 @@ const TIMELINE_GROUP = 'A917FE80-93D6-45AD-B741-93BB1ACA5E61'
 const FEATURE_CONTAINER = 'C3423E04-7E85-4B44-8E31-A5FA9C100052'
 const FEATURE_OWNER = '3A6D1E62-99F8-4E32-BAAA-DBA0A2CFB27C'
 const SKETCH = '8DA771B7-52ED-42FC-94E2-2353FE141373'
+const SKETCH_PLANE = '7B6C3C2D'
+const SKETCH_FRAME = 'F47A46FB'
+const SKETCH_ENTITIES = '44A64366'
+const OTHER_COMPONENT = '2E3AC990'
+const SKETCH_LINE = 'DCA267ED'
+const SKETCH_CENTRE_LINE = 'AE42BAB6'
+const SKETCH_ARC = 'F0130424'
+const SKETCH_ELLIPSE = 'FF23079A'
+const SKETCH_PROJECTED = new Set(['D82E012F', '16DEFC4D'])
+const TURN = 2 * Math.PI
+const TURN_SEGMENTS = 64
+const MAX_COORDINATE = 1e6
 const CHANGE_LOG = '6CCF41D5-40BE-48ED-A834-18F3EAED6C57'
 const COPIES = new Set([
   'D7015B81-AB4D-4C89-BED7-AA4411E1964A',
@@ -181,6 +193,13 @@ export interface DesignGroup {
   end: number
 }
 
+export interface DesignDrawing {
+  component: number
+  matrix: number[] | null
+  curves: number[][]
+  missing: number
+}
+
 export interface Design {
   root: number
   components: Map<number, DesignComponent>
@@ -192,6 +211,7 @@ export interface Design {
   timeline: string[]
   states: ({ component: number; state: number } | null)[]
   sketches: Map<number, number>
+  drawings: Map<number, DesignDrawing>
   copies: Set<number>
   kinds: string[]
   times: (number | null)[]
@@ -887,6 +907,91 @@ function sketchSteps(segment: Segment, entries: number[], index: Map<number, num
   return sketches
 }
 
+function readDrawings(segment: Segment, entries: number[], owners: Map<number, number>) {
+  const drawings = new Map<number, DesignDrawing>()
+  const is = (id: number, type: string) => segment.guidOf(id)?.startsWith(type) ?? false
+  entries.forEach((entry, step) => {
+    if (segment.guidOf(entry) !== SKETCH) return
+    const refs = segment.all(entry).flatMap((chunk) => segment.refs(chunk))
+    const component = refs.map((ref) => owners.get(ref.id)).find((owner) => owner !== undefined)
+    const container = refs.find((ref) => is(ref.id, SKETCH_ENTITIES))
+    if (component === undefined || !container) return
+    const [, ...chunks] = segment.all(container.id)
+    const members = [...new Set(chunks.flatMap((chunk) => segment.refs(chunk).map((ref) => ref.id)))]
+    const planes = [
+      ...refs.filter((ref) => is(ref.id, SKETCH_PLANE)).map((ref) => ref.id),
+      ...members.filter((id) => is(id, SKETCH_FRAME)),
+    ]
+    if (planes.length === 0) return
+    const curves: number[][] = []
+    let missing = 0
+    for (const id of members.sort((a, b) => a - b)) {
+      const type = segment.guidOf(id)?.slice(0, 8) ?? ''
+      const curve = sketchCurve(type, segment.data(id))
+      if (curve) curves.push(curve)
+      else if (curve === null || SKETCH_PROJECTED.has(type)) missing++
+    }
+    const plane = planes.map((id) => findMatrix(segment.data(id))).find(Boolean) ?? null
+    const inAssembly = segment.refs(segment.data(planes[0])).some((ref) => is(ref.id, OTHER_COMPONENT))
+    const position = inAssembly ? findMatrix(segment.data(container.id)) : null
+    const matrix = position ? relativeTo(position, plane) : plane
+    if (curves.length || missing) drawings.set(step, { component, matrix, curves, missing })
+  })
+  return drawings
+}
+
+function relativeTo(position: number[], plane: number[] | null) {
+  const at = plane ?? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+  return at.map((value, i) => {
+    const [row, column] = [i >> 2, i & 3]
+    if (row === 3) return value
+    return [0, 1, 2].reduce(
+      (sum, k) => sum + position[k * 4 + row] * (at[k * 4 + column] - (column === 3 ? position[k * 4 + 3] : 0)),
+      0,
+    )
+  })
+}
+
+function sketchCurve(type: string, data: Uint8Array) {
+  if (![SKETCH_LINE, SKETCH_CENTRE_LINE, SKETCH_ARC, SKETCH_ELLIPSE].includes(type)) return undefined
+  const at = afterProperties(data) + (type === SKETCH_CENTRE_LINE ? REF : 0)
+  const count = type === SKETCH_ELLIPSE ? 13 : type === SKETCH_ARC ? 12 : 6
+  if (at < REF || at + count * 8 > data.length) return null
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+  const values = Array.from({ length: count }, (_, i) => view.getFloat64(at + i * 8, true))
+  if (values.some((value) => !(Math.abs(value) < MAX_COORDINATE))) return null
+  const [origin, a, b] = [values.slice(0, 3), values.slice(3, 6), values.slice(6, 9)]
+  if (count === 6) return [...origin, ...origin.map((value, i) => value + a[i])]
+  if (type === SKETCH_ELLIPSE) return ellipse(origin, a, b, values[9], values[10], values[11], values[12])
+  const across = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+  return ellipse(origin, b, across, values[9], values[9], values[10], values[11])
+}
+
+function ellipse(centre: number[], u: number[], v: number[], major: number, minor: number, from: number, to: number) {
+  const sweep = to - from
+  if (!(major > 0 && minor > 0 && Math.abs(sweep) <= TURN * 1.001)) return null
+  const segments = Math.max(2, Math.ceil((Math.abs(sweep) / TURN) * TURN_SEGMENTS))
+  return Array.from({ length: segments + 1 }, (_, i) => {
+    const angle = from + (sweep * i) / segments
+    const [x, y] = [major * Math.cos(angle), minor * Math.sin(angle)]
+    return centre.map((value, k) => value + x * u[k] + y * v[k])
+  }).flat()
+}
+
+function afterProperties(data: Uint8Array) {
+  if (data.length < 10 || data[5] !== 1) return -1
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+  let at = 10
+  for (let i = 0, count = view.getUint32(6, true); i < count; i++) {
+    for (let k = 0; k < 2; k++) {
+      if (at + 4 > data.length) return -1
+      at += 4 + view.getUint32(at, true)
+    }
+    at += 8
+  }
+  return at
+}
+
 function timelineEntries(segment: Segment) {
   const lists = segment.objects(TIMELINE).map((id) => segment.refs(segment.data(id)).map((ref) => ref.id))
   return [...new Set(lists.sort((a, b) => b.length - a.length)[0] ?? [])].filter(
@@ -944,6 +1049,7 @@ function readTimeline(
     timeline,
     states,
     sketches: sketchSteps(segment, entries, index),
+    drawings: readDrawings(segment, entries, owners),
     copies,
     kinds: entries.map((id) => FEATURE_KINDS[segment.guidOf(id) ?? ''] ?? 'feature'),
     times: entries.map((id) => changedAt(segment, id)),

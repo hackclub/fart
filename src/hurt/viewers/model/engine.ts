@@ -1,10 +1,21 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh'
 import modelWorker from './model.worker.ts?worker&url'
 import { WorkerClient } from '../../core/workers'
-import { DEFAULT_COLOR, EDGE_ARC, EDGE_CIRCLE, type ModelData, type ModelPart, type PartLook } from './analyze'
+import {
+  DEFAULT_COLOR,
+  EDGE_ARC,
+  EDGE_CIRCLE,
+  type ModelData,
+  type ModelPart,
+  type ModelSketch,
+  type PartLook,
+} from './analyze'
 import { faceOfTriangle } from './measure'
 import { THEME_EVENT, themeColor } from '../../ui/themeColor'
 
@@ -62,6 +73,7 @@ const MAX_METALNESS = 0.45
 const MIN_ROUGHNESS = 0.3
 const JOINT_COLOR = 0xf1c40f
 const JOINT_SIZE = 0.06
+const SKETCH_COLOR = 0x6db8f2
 const IDENTITY = new THREE.Matrix4()
 
 export class ModelScene {
@@ -104,6 +116,14 @@ export class ModelScene {
   readonly #jointGroup = new THREE.Group()
   readonly #jointMaterial = new THREE.MeshBasicMaterial({ color: JOINT_COLOR, depthTest: false, transparent: true })
   #poses = new Map<number, THREE.Matrix4>()
+  readonly #sketchMaterial = new LineMaterial({
+    color: SKETCH_COLOR,
+    linewidth: 2,
+    depthTest: false,
+    transparent: true,
+  })
+  #sketch: LineSegments2 | null = null
+  #sketchFrame = 0
   readonly #labels: Label[] = []
   readonly #resize: ResizeObserver
   readonly #wireWorker = new WorkerClient(modelWorker, 'wireframe builder')
@@ -253,6 +273,7 @@ export class ModelScene {
     this.hovered = null
     this.#poses = new Map()
     this.setJoint(null)
+    this.setSketch(null)
     this.setMeasurements([])
   }
 
@@ -270,6 +291,7 @@ export class ModelScene {
     this.#edgeMaterial.dispose()
     this.#measureMaterial.dispose()
     this.#jointMaterial.dispose()
+    this.#sketchMaterial.dispose()
     ;(this.#grid as THREE.GridHelper | null)?.dispose()
     this.scene.environment?.dispose()
     this.controls.dispose()
@@ -466,6 +488,34 @@ export class ModelScene {
 
   get explode() {
     return this.#explode
+  }
+
+  setSketch(sketch: ModelSketch | null, duration = 0) {
+    cancelAnimationFrame(this.#sketchFrame)
+    if (this.#sketch) {
+      this.scene.remove(this.#sketch)
+      this.#sketch.geometry.dispose()
+      this.#sketch = null
+    }
+    if (sketch?.segments.length) {
+      const geometry = new LineSegmentsGeometry().setPositions(sketch.segments)
+      const lines = new LineSegments2(geometry, this.#sketchMaterial)
+      lines.renderOrder = 9
+      lines.raycast = () => {}
+      this.#sketch = lines
+      this.scene.add(lines)
+      if (duration > 0) {
+        const start = performance.now()
+        const draw = () => {
+          const drawn = Math.min(1, (performance.now() - start) / duration)
+          geometry.instanceCount = sketch.ends[Math.ceil(drawn * sketch.ends.length) - 1] ?? 0
+          this.render()
+          if (drawn < 1) this.#sketchFrame = requestAnimationFrame(draw)
+        }
+        draw()
+      }
+    }
+    this.render()
   }
 
   setSection(section: SectionState) {
