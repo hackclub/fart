@@ -11,9 +11,11 @@ import * as models from './models.ts'
 import * as checks from './checks.ts'
 import * as memory from './memory.ts'
 import { RateLimit } from './rateLimit.ts'
+import { storable } from '../src/modelStore.ts'
 import * as agent from './agent/mcp.ts'
 import { available as agentAvailable, stop as stopBrowser } from './agent/browser.ts'
 import { datasheetFile } from './agent/datasheets.ts'
+import { repoFromLocation } from '../src/repo.ts'
 
 const PORT = Number(process.env.PORT ?? 3000)
 const DIST = resolve(import.meta.dirname, '../dist')
@@ -52,10 +54,12 @@ const TYPES: Record<string, string> = {
 }
 
 const index = existsSync(join(DIST, 'index.html')) ? readFileSync(join(DIST, 'index.html'), 'utf8') : null
+const indexTag = index ? `"${digest(index).toString('base64url')}"` : ''
 const csp = index ? contentSecurityPolicy(index) : ''
 
 const limits = {
   api: new RateLimit(240, MINUTE),
+  readAhead: new RateLimit(30, MINUTE),
   convert: new RateLimit(20, 60 * MINUTE),
   prepare: new RateLimit(60, 60 * MINUTE),
   check: new RateLimit(30, 60 * MINUTE),
@@ -141,6 +145,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
 
   const files = openRepo(segments)
   if (!files) return json(res, 404, { error: "That isn't a repository FART can open." })
+  // Read ahead while the visibility check runs; the listing is only sent once the repository is known to be public.
+  if (action === 'files') void files.snapshot().catch(() => undefined)
   const visible = await files.isPublic()
   if (visible === null) return found(res, files, null)
   if (!visible) return json(res, 404, { error: `Only public ${files.site} repositories can be opened here.` })
@@ -183,8 +189,8 @@ async function prepareAction(res: ServerResponse, files: RepoFiles, url: URL, ip
   const sha = url.searchParams.get('sha') ?? ''
   const urgent = url.searchParams.has('urgent')
   const snapshot = trusted ? await files.snapshot(sha) : await files.snapshot()
-  const blob = snapshot?.sha === sha ? snapshot.files.find((f) => f.path === path)?.blob : undefined
-  if (!blob) return json(res, 422, { error: "That file can't be read on the server." })
+  const blob = snapshot?.sha === sha ? snapshot.files.find((f) => f.path === path)?.sha : undefined
+  if (!blob || !storable(path)) return json(res, 422, { error: "That file can't be read on the server." })
   const limit = urgent ? limits.convert : limits.prepare
   if (!trusted && !models.known(path, blob) && !limit.allow(ip))
     return json(res, 429, { error: 'You have opened a lot of models recently. Try again later.' })
@@ -286,22 +292,50 @@ function serveStatic(req: IncomingMessage, res: ServerResponse, url: URL) {
   const file = normalize(join(DIST, path))
   if (path !== '/' && file.startsWith(DIST + sep) && existsSync(file) && statSync(file).isFile()) {
     const immutable = path.startsWith('/assets/')
-    res.writeHead(200, {
-      'Content-Type': TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
-      'Content-Length': String(statSync(file).size),
+    const packed = immutable && existsSync(`${file}.br`)
+    const sent = packed && acceptsBrotli(req) ? `${file}.br` : file
+    const { size, mtimeMs } = statSync(sent)
+    const headers = {
       'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'public, max-age=3600',
+      ETag: `"${size.toString(36)}-${Math.round(mtimeMs).toString(36)}"`,
+      ...(packed ? { Vary: 'Accept-Encoding' } : {}),
+    }
+    if (unchanged(req, headers.ETag)) return res.writeHead(304, headers).end()
+    res.writeHead(200, {
+      ...headers,
+      'Content-Type': TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
+      'Content-Length': String(size),
+      ...(sent === file ? {} : { 'Content-Encoding': 'br' }),
     })
     if (req.method === 'HEAD') return res.end()
-    return createReadStream(file).pipe(res)
+    return createReadStream(sent).pipe(res)
   }
   if (path.startsWith('/assets/')) return text(res, 404, 'Not found')
   if (!index) return text(res, 503, 'The app has not been built. Run npm run build.')
-  res.writeHead(200, {
-    'Content-Type': TYPES['.html'],
-    'Cache-Control': 'no-cache',
-    'Content-Security-Policy': csp,
-  })
+  readAhead(req, url)
+  const headers = { 'Cache-Control': 'no-cache', 'Content-Security-Policy': csp, ETag: indexTag }
+  if (unchanged(req, indexTag)) return res.writeHead(304, headers).end()
+  res.writeHead(200, { ...headers, 'Content-Type': TYPES['.html'] })
   res.end(req.method === 'HEAD' ? undefined : index)
+}
+
+function acceptsBrotli(req: IncomingMessage) {
+  return /\bbr\b(?!\s*;\s*q=0(?:\.0*)?(?:,|$))/.test(String(req.headers['accept-encoding'] ?? ''))
+}
+
+function unchanged(req: IncomingMessage, tag: string) {
+  const known = req.headers['if-none-match']
+  return !!known && known.split(',').some((value) => value.trim().replace(/^W\//, '') === tag)
+}
+
+// A browser opening a repository's page asks for its file list a round trip later, so the list is fetched meanwhile.
+function readAhead(req: IncomingMessage, url: URL) {
+  if (req.method !== 'GET' || req.headers['sec-fetch-dest'] !== 'document' || req.headers['sec-purpose']) return
+  const repo = repoFromLocation(url)
+  if (!repo || !limits.readAhead.allow(clientIp(req))) return
+  const files = openRepo(repo.split('/'))
+  void files?.isPublic().catch(() => undefined)
+  void files?.snapshot().catch(() => undefined)
 }
 
 // Worker scripts and wasm under /assets are served without a CSP, which is what lets the

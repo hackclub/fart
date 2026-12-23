@@ -1,6 +1,5 @@
 import type { Server } from 'node:http'
 import { Cache } from './cache.ts'
-import { storable } from '../src/modelStore.ts'
 
 const MAX_BODY_BYTES = 1024 * 1024
 const TIMEOUT_MS = 15_000
@@ -30,8 +29,18 @@ export interface Snapshot {
   branch: string | null
   sha: string
   truncated: boolean
-  // `blob` is the git blob id, given for models the server may keep read (src/modelStore.ts).
-  files: { path: string; size: number; submodule?: boolean; blob?: string }[]
+  // `sha` is the file's git blob id, left out for symlinks and submodules.
+  files: { path: string; size: number; sha?: string; submodule?: boolean }[]
+}
+
+const SYMLINK = '120000'
+
+export function blobEntry(entry: { path: string; mode?: string }, size: unknown, sha: string | undefined) {
+  return {
+    path: entry.path,
+    size: Number(size) || 0,
+    ...(sha && FULL_SHA.test(sha) && entry.mode !== SYMLINK ? { sha } : {}),
+  }
 }
 
 export interface CommitEntry {
@@ -89,10 +98,6 @@ export async function datesInBatches(
   return answered ? Object.fromEntries(dates) : null
 }
 
-export function blobEntry(path: string, size: number, blob: string | undefined) {
-  return blob && storable(path) ? { path, size, blob } : { path, size }
-}
-
 export function encodePath(path: string) {
   return path
     .split('/')
@@ -100,8 +105,13 @@ export function encodePath(path: string) {
     .join('/')
 }
 
+export function cacheKey(repo: string, key: string[]) {
+  return JSON.stringify(['repo', repo, ...key])
+}
+
+// A `ttl` of 0 only shares the request between callers waiting for it at the same time.
 export function cached<T>(repo: string, key: string[], ttl: number, load: () => Promise<T | null>) {
-  return cache.fetch<T>(JSON.stringify(['repo', repo, ...key]), ttl, load)
+  return cache.fetch<T>(cacheKey(repo, key), ttl, load)
 }
 
 export function parseJson<T>(text: string | null | undefined): T | null {

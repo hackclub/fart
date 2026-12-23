@@ -1,5 +1,5 @@
 import type { CommitData, CompareData, ConvertOptions, FileSource, KiCadReport, ShipMark, SnapshotData } from '../types'
-import { storedPath } from '../../modelStore'
+import { storable, storedPath } from '../../modelStore'
 import { repoSource } from './source'
 
 const SNAPSHOT_TTL_MS = 60 * 1000
@@ -55,7 +55,7 @@ export function loadRepo(endpoints: RepoEndpoints): Promise<LoadedRepo> {
 }
 
 export function snapshotSource(endpoints: RepoEndpoints, snapshot: SnapshotData): FileSource {
-  const blobs = new Map(snapshot.files.flatMap((f) => (f.blob ? [[f.path, f.blob] as const] : [])))
+  const blobs = new Map(snapshot.files.flatMap((f) => (f.sha && storable(f.path) ? [[f.path, f.sha] as const] : [])))
   return {
     ...repoSource(snapshot),
     stored: (path) => (blobs.has(path) ? storedPath(blobs.get(path)!, path) : null),

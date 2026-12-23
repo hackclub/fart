@@ -90,7 +90,7 @@ export interface SnapshotData {
   branch: string | null
   sha: string
   truncated: boolean
-  files: { path: string; size: number; submodule?: boolean; blob?: string }[]
+  files: { path: string; size: number; sha?: string; submodule?: boolean }[]
 }
 
 export interface ShipMark {
