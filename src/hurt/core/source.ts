@@ -5,6 +5,7 @@ import { makeFile } from './classify'
 import { formatBytes } from './format'
 import { isHiddenPath, openArchive, type Archive } from './archive'
 import { repoHost } from './hosts'
+import { isWanted, mustWait, turn, want } from './turns'
 
 const LFS_POINTER = 'version https://git-lfs.github.com/spec/'
 const POINTER_MIN = 100
@@ -25,6 +26,11 @@ class HurtError extends Error {
   ) {
     super(message)
   }
+}
+
+interface EarlyResponse {
+  response: Promise<Response>
+  cancel: () => void
 }
 
 interface Pointer {
@@ -106,7 +112,7 @@ export function repoSource(snapshot: SnapshotData): FileSource {
           noteContent(path, cached)
           return pointers.get(path) ?? cached
         }
-        const bytes = await download(site, key, raw(path), blobSizes.get(path))
+        const bytes = await download(site, key, raw(path), blobSizes.get(path)).finally(want(key))
         const pointer = notePointer(path, parsePointer(bytes))
         if (pointer) return pointer
         void cachePut(key, bytes, bytes.byteLength)
@@ -128,15 +134,33 @@ export function repoSource(snapshot: SnapshotData): FileSource {
     return target !== path && byPath.get(target)?.ext === file.ext ? target : null
   }
 
+  // A CAD file this small in a repository with LFS is nearly always a pointer, so the file it stands for is asked for
+  // at the same time.
+  const usesLfs = files.some((f) => f.name === '.gitattributes')
+  const askEarly = (path: string): EarlyResponse | null => {
+    if (!usesLfs || byPath.get(path)?.kind !== 'model' || !mightBePointer(path)) return null
+    const controller = new AbortController()
+    const response = fetch(media(path), { credentials: 'omit', signal: controller.signal })
+    response.catch(() => undefined)
+    return { response, cancel: () => controller.abort() }
+  }
+
   const load = async (path: string) => {
     const key = keyOf(path)
     let pointer = pointers.get(path) ?? null
+    const early = pointer ? null : askEarly(path)
     if (!pointer) {
-      const bytes = await download(site, key, raw(path), blobSizes.get(path))
+      const bytes = await download(site, key, raw(path), blobSizes.get(path)).catch((error) => {
+        early?.cancel()
+        throw error
+      })
       pointer = bytes.byteLength <= POINTER_MAX ? notePointer(path, parsePointer(bytes)) : null
-      if (!pointer) return bytes
+      if (!pointer) {
+        early?.cancel()
+        return bytes
+      }
     }
-    return download(site, key, media(path), pointer.size, pointer.oid).catch((error) => {
+    return download(site, key, media(path), pointer.size, pointer.oid, early).catch((error) => {
       throw lfsError(site, path, error)
     })
   }
@@ -314,6 +338,7 @@ async function cachedRead(key: string, options: ReadOptions | undefined, load: (
     options?.onProgress?.(cached.byteLength, cached.byteLength)
     return cached
   }
+  const done = options?.background ? null : want(key)
   let pending = inflight.get(key)
   if (!pending) {
     pending = load().then((bytes) => {
@@ -331,6 +356,7 @@ async function cachedRead(key: string, options: ReadOptions | undefined, load: (
   }
   const stop = () => {
     if (onProgress) listeners.get(key)?.delete(onProgress)
+    done?.()
   }
   const signal = options?.signal
   return (signal ? raceAbort(pending, signal) : pending).finally(stop)
@@ -342,6 +368,7 @@ async function download(
   url: string,
   expected?: number,
   oid?: string | null,
+  early?: EarlyResponse | null,
 ): Promise<ArrayBuffer> {
   const notify = (loaded: number, total: number) => listeners.get(key)?.forEach((listener) => listener(loaded, total))
   const controller = new AbortController()
@@ -350,12 +377,21 @@ async function download(
     window.clearTimeout(idle)
     idle = window.setTimeout(() => controller.abort(), STALL_MS)
   }
-  touch()
+  const myTurn = async () => {
+    if (mustWait(key)) {
+      window.clearTimeout(idle)
+      await turn(key)
+    }
+    touch()
+  }
+  if (early) controller.signal.addEventListener('abort', early.cancel, { once: true })
+  await myTurn()
   try {
-    const response = await fetch(url, { credentials: 'omit', signal: controller.signal })
+    const priority = isWanted(key) ? 'high' : 'low'
+    const response = await (early?.response ?? fetch(url, { credentials: 'omit', priority, signal: controller.signal }))
     if (!response.ok) throw new HurtError(`${site} answered ${response.status} for this file.`, response.status)
     const bytes = response.body
-      ? await collect(response.body, expected ?? 0, touch, notify)
+      ? await collect(response.body, expected ?? 0, myTurn, notify)
       : await response.arrayBuffer()
     if (expected !== undefined && bytes.byteLength !== expected)
       throw new HurtError(
@@ -375,7 +411,7 @@ async function download(
 async function collect(
   body: ReadableStream<Uint8Array>,
   expected: number,
-  touch: () => void,
+  myTurn: () => Promise<void>,
   notify: (loaded: number, total: number) => void,
 ) {
   const reader = body.getReader()
@@ -385,7 +421,7 @@ async function collect(
   for (;;) {
     const { done, value } = await reader.read()
     if (done) break
-    touch()
+    await myTurn()
     if (loaded + value.byteLength > capacity) {
       capacity = Math.max(capacity * 2, loaded + value.byteLength)
       const grown = new Uint8Array(capacity)

@@ -36,6 +36,7 @@ export interface HurtFile {
 
 export interface ReadOptions {
   signal?: AbortSignal
+  background?: boolean
   onProgress?: (loaded: number, total: number) => void
 }
 
