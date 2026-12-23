@@ -25,7 +25,7 @@ const NODE_MEMORY = 256 * MB
 const MAX_WAITING = Number(process.env.MODEL_QUEUE_LIMIT ?? 20)
 const TIMEOUT_MS = 5 * 60 * 1000
 const FAILED_MS = 60 * 60 * 1000
-const MEMORY_WAIT_MS = 15_000
+const RETRY_MS = 15_000
 const BUSY = 'The server is busy with other models.'
 const IDLE_CHECK_MS = 1000
 const CHILD_ENV = ['PATH', 'LANG', 'LC_ALL', 'STEP2MESH_PATH']
@@ -128,12 +128,17 @@ function pump() {
   }
   const [job] = waiting.splice(Math.max(at, 0), 1)
   current = job
-  void run(job).finally(() => {
-    current = null
-    if (job.evicted && !stopping && !stored(storedPath(job.blob, job.path))) waiting.push({ ...job, evicted: false })
-    else job.finish()
-    pump()
-  })
+  void run(job)
+    .catch((error) => {
+      remember(job.key, 'The server could not read this model.', RETRY_MS)
+      log('model_store_error', { repo: job.files.repo, path: job.path, error: String(error) })
+    })
+    .then(() => {
+      current = null
+      if (job.evicted && !stopping && !stored(storedPath(job.blob, job.path))) waiting.push({ ...job, evicted: false })
+      else job.finish()
+      pump()
+    })
 }
 
 // Work nobody is waiting for makes way, and is done again later.
@@ -160,10 +165,10 @@ async function run(job: Job) {
     await conversion.download(files, sha, path, input)
     if (!(await matches(input, job.blob))) throw new conversion.Failure('The file does not match its blob id.')
     // Whoever is waiting can read the file without the server, and may be a model tab holding the memory itself.
-    const until = Date.now() + MEMORY_WAIT_MS
+    const until = Date.now() + RETRY_MS
     while (!memory.admit(reservation)) {
       if (stopping || job.evicted) return
-      if (Date.now() > until) return remember(key, BUSY, MEMORY_WAIT_MS)
+      if (Date.now() > until) return remember(key, BUSY, RETRY_MS)
       job.message = 'Waiting for memory on the server'
       await new Promise((done) => setTimeout(done, IDLE_CHECK_MS))
     }
