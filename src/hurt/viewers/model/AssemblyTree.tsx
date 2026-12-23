@@ -15,15 +15,15 @@ interface Row {
   joint: number | null
   folder: boolean
   waiting: boolean
+  incomplete: boolean
 }
 
 const ROOT = 'r'
 const ROW_HEIGHT = 22
 const DEFAULT_WIDTH = 200
 const OVERSCAN = 10
-const NONE: string[] = []
 
-function index(model: ModelData, title: string, waiting: string[]) {
+function index(model: ModelData, title: string, waiting?: string[]) {
   const rows = new Map<string, Row>()
   const order: string[] = []
   const partRow = new Map<number, string>()
@@ -40,6 +40,7 @@ function index(model: ModelData, title: string, waiting: string[]) {
       joint: null,
       folder: false,
       waiting: false,
+      incomplete: false,
       ...extra,
     }
     rows.set(key, row)
@@ -49,7 +50,8 @@ function index(model: ModelData, title: string, waiting: string[]) {
   }
 
   const addPart = (part: number, key: string, parent: string | null, depth: number, name: string) => {
-    if (part < 0) return add(key, parent, depth, name || waiting[-part - 1], { waiting: true })
+    if (part < 0)
+      return add(key, parent, depth, name || waiting?.[-part - 1] || 'Part', { waiting: true, incomplete: true })
     partRow.set(part, key)
     return add(key, parent, depth, name || model.parts[part].name, { part, parts: [part] })
   }
@@ -64,22 +66,26 @@ function index(model: ModelData, title: string, waiting: string[]) {
     }
     if (node.parts.length > 0) {
       const parts = node.parts.filter((part) => part >= 0)
-      const folder = add(`${key}.b`, key, depth + 1, 'Bodies', { folder: true, parts })
+      const incomplete = parts.length < node.parts.length
+      const folder = add(`${key}.b`, key, depth + 1, 'Bodies', { folder: true, parts, incomplete })
+      row.incomplete ||= incomplete
       node.parts.forEach((part, i) => addPart(part, `${folder.key}${i}`, folder.key, depth + 2, ''))
       for (const part of parts) row.parts.push(part)
     }
     node.children.forEach((child, i) => {
-      for (const part of walk(child, `${key}.${i}`, key, depth + 1).parts) row.parts.push(part)
+      const inner = walk(child, `${key}.${i}`, key, depth + 1)
+      for (const part of inner.parts) row.parts.push(part)
+      row.incomplete ||= inner.incomplete
     })
     return row
   }
-  walk(model.root, ROOT, null, 0)
+  walk(model.root, ROOT, null, 0).incomplete ||= waiting !== undefined
   return { rows, order, partRow }
 }
 
 export default memo(function AssemblyTree({
   model,
-  waiting = NONE,
+  waiting,
   title,
   open,
   onOpen,
@@ -207,10 +213,11 @@ export default memo(function AssemblyTree({
               const { joint } = row
               const look = row.part === null ? null : model.parts[row.part].look
               const color = row.part === null ? null : model.parts[row.part].color
-              const allHidden = row.parts.length > 0 && row.parts.every((p) => hidden.has(p))
+              const usable = row.parts.length > 0 && !row.incomplete
+              const allHidden = usable && row.parts.every((p) => hidden.has(p))
               const dimmed = allHidden || row.waiting || (joint !== null && !!model.joints?.[joint].suppressed)
               const isSelected =
-                joint === null ? row.parts.length > 0 && row.parts.every((p) => selected.has(p)) : joint === activeJoint
+                joint === null ? usable && row.parts.every((p) => selected.has(p)) : joint === activeJoint
               return (
                 <div
                   key={key}
@@ -222,10 +229,10 @@ export default memo(function AssemblyTree({
                   style={{ top: (start + i) * ROW_HEIGHT, paddingLeft: `${0.2 + row.depth * 0.55}rem` }}
                   onClick={(e) => {
                     if (joint !== null) onJoint(isSelected ? null : joint)
-                    else if (row.parts.length === 0) toggle(key)
+                    else if (!usable) toggle(key)
                     else onSelect(row.parts, e.shiftKey || e.metaKey || e.ctrlKey)
                   }}
-                  onDoubleClick={() => row.parts.length > 0 && onFocus(row.parts)}
+                  onDoubleClick={() => usable && onFocus(row.parts)}
                 >
                   {row.children.length > 0 ? (
                     <button
@@ -243,7 +250,7 @@ export default memo(function AssemblyTree({
                   ) : (
                     <span className="hurt-tree__chevron" />
                   )}
-                  {row.parts.length > 0 ? (
+                  {usable ? (
                     <button
                       type="button"
                       className="hurt-tree__eye"

@@ -108,6 +108,7 @@ function tree(uses: [number, number][], name: (definition: number) => string) {
     if (!below.length) leaves++
     const node: ModelNode = { name: name(definition), parts: [], children: [] }
     for (const child of below) if (nodes < MAX_NODES) node.children.push(walk(child, depth + 1))
+    if (depth > 0 && node.children.length === 1 && !node.children[0].children.length) node.children = []
     return node
   }
   const tops = [...children.keys()].filter((definition) => !used.has(definition)).map((top) => walk(top, 0))

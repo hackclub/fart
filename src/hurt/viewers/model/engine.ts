@@ -306,8 +306,8 @@ export class ModelScene {
     this.views.length = 0
     this.#wires = null
     this.#generation++
-    this.hidden.clear()
-    this.selected.clear()
+    this.hidden = new Set()
+    this.selected = new Set()
     this.hovered = null
     this.#poses = new Map()
     this.setJoint(null)

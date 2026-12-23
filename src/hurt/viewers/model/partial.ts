@@ -49,19 +49,20 @@ export function partialModel(sent: ModelPartial): PartialModel {
   }
   const waiting: string[] = []
   const places = new Map(ids)
-  for (const { key, name } of sent.waiting ?? []) {
-    if (places.has(key)) continue
+  const expect = (key: number, name: string) => {
+    if (places.has(key)) return
     waiting.push(name)
     places.set(key, -waiting.length)
   }
+  for (const { key, name } of sent.waiting ?? []) expect(key, name)
   const listed = new Set<number>()
   const place = (node: ModelNode): ModelNode => ({
     name: node.name,
-    parts: node.parts.flatMap((key) => {
-      const id = places.get(key)
-      if (id === undefined || listed.has(id)) return []
+    parts: node.parts.map((key) => {
+      expect(key, '')
+      const id = places.get(key)!
       listed.add(id)
-      return [id]
+      return id
     }),
     children: node.children.map(place),
   })
