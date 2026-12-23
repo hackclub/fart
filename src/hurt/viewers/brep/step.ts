@@ -1,3 +1,4 @@
+import { usedPart } from './trim'
 import type { Body, BSplineCurve, BSplineSurface, Coedge, Curve, Edge, Face, Surface, Vec, Vertex } from './types'
 
 const RATIO_TOLERANCE = 1e-9
@@ -318,7 +319,7 @@ export class StepWriter {
         }
       }
       case 'spline':
-        return { id: this.splineSurface(surface.spline), flipped: !surface.forward }
+        return { id: this.splineSurface(usedPart(surface.spline, face)), flipped: !surface.forward }
       case 'extrusion': {
         const vector = this.add(`VECTOR('',#${this.direction(surface.direction)},1.)`)
         return {
