@@ -18,7 +18,7 @@ import {
 import { batchLines, batchSurfaces, place, show, type Slot } from './batch'
 import { faceOfTriangle } from './measure'
 import { openSearchTree, searchTree } from './search'
-import { patchCaps, returnStage, takeStage, type Stage } from './stage'
+import { findShared, patchCaps, returnStage, takeStage, type Stage } from './stage'
 import { THEME_EVENT, themeColor } from '../../ui/themeColor'
 
 export interface PartView {
@@ -166,7 +166,7 @@ export class ModelScene {
     this.#raycaster.layers.enableAll()
     container.appendChild(this.renderer.domElement)
 
-    this.scene.environment = this.#stage.environment
+    this.scene.environment = this.#stage.environment.texture
     this.scene.environmentIntensity = 0.55
     this.scene.background = new THREE.Color(themeColor('--color-ground', '#071d1a'))
     this.scene.add(this.root, this.#overlayGroup, this.#jointGroup)
@@ -377,6 +377,7 @@ export class ModelScene {
     window.removeEventListener(THEME_EVENT, this.#handleTheme)
     this.#helper.restart()
     this.clear()
+    findShared(this.#stage, this.#allMaterials())
     this.#updateSectionOutline(null)
     for (const material of this.#allMaterials()) {
       for (const value of Object.values(material)) if (value instanceof THREE.Texture) value.dispose()

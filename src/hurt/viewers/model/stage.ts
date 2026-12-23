@@ -4,8 +4,9 @@ import { asLines } from './batch'
 
 export interface Stage {
   renderer: THREE.WebGLRenderer
-  environment: THREE.Texture
+  environment: THREE.WebGLRenderTarget
   compiled: THREE.Material[]
+  shared?: THREE.Texture
 }
 
 const UNSEEN = { value: 0 }
@@ -65,10 +66,10 @@ function createStage(): Stage {
   renderer.debug.checkShaderErrors = import.meta.env.DEV
   const pmrem = new THREE.PMREMGenerator(renderer)
   const room = new RoomEnvironment()
-  const environment = pmrem.fromScene(room, 0.04).texture
+  const environment = pmrem.fromScene(room, 0.04)
   room.dispose()
   pmrem.dispose()
-  return { renderer, environment, compiled: compile(renderer, environment) }
+  return { renderer, environment, compiled: compile(renderer, environment.texture) }
 }
 
 // A program is reused when the material settings and the kinds of vertex data match, so these mirror the engine's.
@@ -121,8 +122,8 @@ export function patchCaps<T extends THREE.Material>(
   return material
 }
 
-function destroy({ renderer, environment, compiled }: Stage) {
-  releaseSharedTexture(renderer, compiled)
+function destroy({ renderer, environment, compiled, shared }: Stage) {
+  shared?.dispose()
   for (const material of compiled) material.dispose()
   environment.dispose()
   renderer.dispose()
@@ -130,10 +131,13 @@ function destroy({ renderer, environment, compiled }: Stage) {
   stages--
 }
 
-function releaseSharedTexture(renderer: THREE.WebGLRenderer, materials: THREE.Material[]) {
+// three keeps one lighting table for the whole page, which holds on to every renderer that has drawn with it. Only
+// materials that have been drawn lead to it.
+export function findShared(stage: Stage, materials: Iterable<THREE.Material>) {
   for (const material of materials) {
-    const { uniforms } = renderer.properties.get(material) as { uniforms?: Record<string, { value: unknown }> }
-    const lut = uniforms?.dfgLUT?.value
-    if (lut instanceof THREE.Texture) return lut.dispose()
+    if (stage.shared) return
+    const { uniforms } = stage.renderer.properties.get(material) as { uniforms?: Record<string, { value: unknown }> }
+    const table = uniforms?.dfgLUT?.value
+    if (table instanceof THREE.Texture) stage.shared = table
   }
 }
