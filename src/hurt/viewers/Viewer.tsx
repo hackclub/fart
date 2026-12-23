@@ -12,32 +12,55 @@ import { isPsd, isXcf, libarchiveFormat } from './office/magic'
 import { Gate, Loading, LoadingSize } from '../ui/parts'
 import ErrorBoundary from '../ui/ErrorBoundary'
 
-const VIEWERS: Record<Exclude<FileKind, 'submodule'>, ComponentType<ViewerProps>> = {
-  model: lazy(() => import('./model/ModelViewer')),
-  kicad: lazy(() => import('./KiCadViewer')),
-  easyeda: lazy(() => import('./easyeda/EasyEdaViewer')),
-  eagle: lazy(() => import('./eagle/EagleViewer')),
-  altium: lazy(() => import('./altium/AltiumViewer')),
-  fritzing: lazy(() => import('./fritzing/FritzingViewer')),
-  librepcb: lazy(() => import('./librepcb/LibrePcbViewer')),
-  gerber: lazy(() => import('./gerber/GerberViewer')),
-  dxf: lazy(() => import('./DxfViewer')),
-  pdf: lazy(() => import('./PdfViewer')),
-  document: lazy(() => import('./office/DocumentViewer')),
-  image: lazy(() => import('./ImageViewer')),
-  video: lazy(() => import('./MediaViewer')),
-  audio: lazy(() => import('./MediaViewer')),
-  markdown: lazy(() => import('./MarkdownViewer')),
-  table: lazy(() => import('./TableViewer')),
-  archive: lazy(() => import('./ArchiveViewer')),
-  fusion: lazy(() => import('./FusionViewer')),
-  cadsource: lazy(() => import('./cadsource/CadSourceViewer')),
-  html: lazy(() => import('./ibom/HtmlViewer')),
-  ibom: lazy(() => import('./ibom/IbomViewer')),
-  text: lazy(() => import('./TextViewer')),
-  binary: lazy(() => import('./BinaryViewer')),
+type LoadableViewer = ComponentType<ViewerProps> & { preload: () => Promise<unknown> }
+
+// A viewer that is already loaded draws at once; React.lazy alone would show its fallback for at least 300 ms.
+function viewer(load: () => Promise<{ default: ComponentType<ViewerProps> }>): LoadableViewer {
+  let loaded: ComponentType<ViewerProps> | null = null
+  const preload = () =>
+    load().then((module) => {
+      loaded = module.default
+      return module
+    })
+  const Lazy = lazy(preload)
+  const View = (props: ViewerProps) => {
+    const [Current] = useState(() => loaded ?? Lazy)
+    return <Current {...props} />
+  }
+  return Object.assign(View, { preload })
+}
+
+const VIEWERS: Record<Exclude<FileKind, 'submodule'>, LoadableViewer> = {
+  model: viewer(() => import('./model/ModelViewer')),
+  kicad: viewer(() => import('./KiCadViewer')),
+  easyeda: viewer(() => import('./easyeda/EasyEdaViewer')),
+  eagle: viewer(() => import('./eagle/EagleViewer')),
+  altium: viewer(() => import('./altium/AltiumViewer')),
+  fritzing: viewer(() => import('./fritzing/FritzingViewer')),
+  librepcb: viewer(() => import('./librepcb/LibrePcbViewer')),
+  gerber: viewer(() => import('./gerber/GerberViewer')),
+  dxf: viewer(() => import('./DxfViewer')),
+  pdf: viewer(() => import('./PdfViewer')),
+  document: viewer(() => import('./office/DocumentViewer')),
+  image: viewer(() => import('./ImageViewer')),
+  video: viewer(() => import('./MediaViewer')),
+  audio: viewer(() => import('./MediaViewer')),
+  markdown: viewer(() => import('./MarkdownViewer')),
+  table: viewer(() => import('./TableViewer')),
+  archive: viewer(() => import('./ArchiveViewer')),
+  fusion: viewer(() => import('./FusionViewer')),
+  cadsource: viewer(() => import('./cadsource/CadSourceViewer')),
+  html: viewer(() => import('./ibom/HtmlViewer')),
+  ibom: viewer(() => import('./ibom/IbomViewer')),
+  text: viewer(() => import('./TextViewer')),
+  binary: viewer(() => import('./BinaryViewer')),
 }
 const RawBinaryViewer = lazy(() => import('./BinaryViewer'))
+
+// Loads the viewers for these kinds of files, so opening the first one doesn't wait for its code.
+export function preloadViewers(kinds: Iterable<FileKind>) {
+  for (const kind of kinds) if (kind !== 'submodule') void VIEWERS[kind].preload().catch(() => undefined)
+}
 
 const SNIFF_LIMIT = 8 * 1024 * 1024
 const LFS_CONFIRM_BYTES = 50 * 1024 * 1024

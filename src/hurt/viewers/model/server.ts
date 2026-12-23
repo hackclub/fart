@@ -11,6 +11,10 @@ export function browserLimit(ext: string) {
   return (ext === 'step' || ext === 'stp') && memory >= ROOMY_GB ? SERVER_LIMIT : OCCT_LIMIT
 }
 
+export function readsWithOcct(file: HurtFile) {
+  return OCCT_EXTS.has(file.ext) && file.size <= browserLimit(file.ext)
+}
+
 export function convertsOnServer(file: HurtFile) {
   return OCCT_EXTS.has(file.ext) && file.size > browserLimit(file.ext) && file.size <= SERVER_LIMIT
 }

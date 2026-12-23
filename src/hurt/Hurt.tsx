@@ -10,7 +10,7 @@ import { Gate, ToolButton } from './ui/parts'
 import HurtIcon from './ui/HurtIcon'
 import ResizeHandle, { useStoredWidth } from './ui/ResizeHandle'
 import FileExplorer from './explorer/FileExplorer'
-import Viewer from './viewers/Viewer'
+import Viewer, { preloadViewers } from './viewers/Viewer'
 import ChangesPanel from './changes/ChangesPanel'
 import RepoPanel, { repoUrl } from './repo/RepoPanel'
 
@@ -74,7 +74,12 @@ function Browser({
   const [fullscreen, setFullscreen] = useState(false)
   const [rawKey, setRawKey] = useState<string | null>(null)
 
-  useEffect(() => preprocess(source, 0), [source])
+  useEffect(() => {
+    if (selection) preloadViewers([selection.file.kind])
+    preprocess(source, 0)
+    const rest = window.setTimeout(() => preloadViewers(new Set(source.files.map((f) => f.kind))), 1000)
+    return () => window.clearTimeout(rest)
+  }, [source])
 
   useEffect(() => {
     const change = () => setFullscreen(document.fullscreenElement === root.current)

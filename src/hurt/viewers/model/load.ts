@@ -1,5 +1,6 @@
 import type * as THREE from 'three'
 import modelWorker from './model.worker.ts?worker&url'
+import occtWasm from '../../vendor/occt/occt-import-js.wasm?url'
 import type { FileSource, HurtFile } from '../../types'
 import { cacheGet, cachePut, sizeOf } from '../../core/cache'
 import { contentKey } from '../../core/source'
@@ -66,6 +67,15 @@ const watchers = new Map<string, Set<Watcher>>()
 
 export function canPrepareModel(file: HurtFile) {
   return file.kind === 'model' && file.ext in TASKS
+}
+
+// Loads the STEP reader ahead of the file that needs it. The page asks for the wasm itself, or it would wait for
+// the worker's script; the worker then finds it in the browser's cache.
+export function warmReader() {
+  void fetch(occtWasm, { priority: 'low' })
+    .then((response) => response.arrayBuffer())
+    .catch(() => undefined)
+  lanes.interactive.call('warm', {}).catch(() => undefined)
 }
 
 export function needsThree(error: unknown) {

@@ -14,7 +14,7 @@ import { readHead } from './source'
 import { detectEda } from './eda'
 import { isBomHtml, SNIFF_BYTES } from '../viewers/ibom/sniff'
 import { gerberBoards, type GerberBoardSet } from '../viewers/gerber/sets'
-import { convertsOnServer, opensOnDemand } from '../viewers/model/server'
+import { convertsOnServer, opensOnDemand, readsWithOcct } from '../viewers/model/server'
 
 export type PrepStatus = 'queued' | 'working' | 'ready' | 'failed'
 
@@ -103,9 +103,16 @@ export function preprocess(source: FileSource, rank = 0) {
     return
   }
   planned.set(source.id, rank)
+  if (rank === 0) warmModels(source)
   void Promise.all([Promise.resolve(source.resolveSizes?.()).catch(() => undefined), sniffPages(source)]).then(() =>
     plan(source),
   )
+}
+
+// Most visits open a STEP file sooner or later, so its reader loads while the person looks at the file list.
+function warmModels(source: FileSource) {
+  if (source.files.some((f) => f.kind === 'model' && readsWithOcct(f) && !isLibraryPath(f.path)))
+    void import('../viewers/model/load').then((m) => m.warmReader()).catch(() => undefined)
 }
 
 async function sniffPages(source: FileSource) {
