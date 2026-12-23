@@ -194,9 +194,9 @@ function largeSolids(
   pool: PiecePool,
   jobFor: (file: Uint8Array, average: number) => PieceJob,
 ) {
-  if (pool.size < LEAST_WORKERS) return async () => null
   const walk = shapeWalker(records, new Map(), coloursOf(records), WALK_ALLOWANCE)
   return async (index: number, average: number) => {
+    if (pool.size < LEAST_WORKERS) return null
     const shape = shapes[index]
     const solid = splitSolid(records, shape, walk)
     if (!solid) return null

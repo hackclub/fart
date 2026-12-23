@@ -20,6 +20,7 @@ import { partialSender, type OnPartial } from './partial'
 import { wireIndices } from './wire'
 import { loadOcct, meshParams, partsFromOcct, readInTurn, RETRY_DEFLECTION, unmeshed, type OcctFormat } from './occt'
 import { BodyPool } from './pool'
+import { openPools } from './threads'
 import type { BodyJob, MeshedBody } from './body'
 import {
   analyzePart,
@@ -998,6 +999,11 @@ async function analyze(payload: Record<string, unknown>, progress: (message: str
   return finishModel(parts, payload.root as ModelNode, data)
 }
 
+async function grow({ workers }: Record<string, unknown>) {
+  openPools.forEach((pool) => pool.grow(workers as number))
+  return { result: null }
+}
+
 async function warm() {
   loadOcct().catch(() => undefined)
   return { result: null }
@@ -1024,6 +1030,7 @@ function pooled(read: PooledReader): Reader {
 
 serveWorker({
   warm,
+  grow,
   occt: readOcct,
   fcstd: pooled(readFcstd),
   fusion: pooled(readF3d),

@@ -1,5 +1,6 @@
 import pieceWorker from './piece.worker.ts?worker&url'
 import { startWorker, transferablesOf } from '../../../core/workers'
+import { openPools } from '../threads'
 import type { PieceReply, PieceTask, ShapePlaces } from './piece.worker'
 
 const HEAP_LIMIT = 700e6
@@ -28,9 +29,11 @@ export class PiecePool {
   #closed = false
 
   constructor(
-    readonly size: number,
+    public size: number,
     private readonly module: Promise<WebAssembly.Module>,
-  ) {}
+  ) {
+    openPools.add(this)
+  }
 
   // Starts the readers before there is work for them.
   warm() {
@@ -52,8 +55,16 @@ export class PiecePool {
     for (const { worker } of this.#seats) worker.postMessage({ type: 'places', places })
   }
 
+  grow(size: number) {
+    if (this.#closed || size <= this.size) return
+    this.size = size
+    this.warm()
+    this.#next()
+  }
+
   close() {
     this.#closed = true
+    openPools.delete(this)
     for (const { worker } of this.#seats) worker.terminate()
     this.#seats = []
   }

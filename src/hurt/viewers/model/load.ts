@@ -3,6 +3,7 @@ import modelWorker from './model.worker.ts?worker&url'
 import occtWasm from '../../vendor/occt/occt-import-js.wasm?url'
 import type { FileSource, HurtFile } from '../../types'
 import { cacheGet, cachePut, sizeOf } from '../../core/cache'
+import { CPU_SLOTS, personFirst } from '../../core/slots'
 import { contentKey } from '../../core/source'
 import { WorkerClient } from '../../core/workers'
 import { formatBytes } from '../../core/format'
@@ -16,6 +17,7 @@ import { resolveReference } from '../cadsource/load'
 
 const VERSION = 20
 const RESTART_AFTER_BYTES = 20e6
+const SPARE_RESTART_AFTER_BYTES = 6e6
 const SLOW_BYTES = 30e6
 const SPEED_KEY = 'hurt:read-speed'
 const SERVER_MS_PER_MB = 1000
@@ -50,12 +52,41 @@ const SOLIDWORKS_FILE = /^sld(prt|asm)$/
 
 const lanes = {
   interactive: new WorkerClient(modelWorker, 'model reader'),
-  background: new WorkerClient(modelWorker, 'background model reader'),
   history: new WorkerClient(modelWorker, 'design history builder'),
 }
 
-type Lane = keyof typeof lanes
+type Lane = 'interactive' | 'background'
 type Progress = (fraction: number | null, message?: string) => void
+
+const spares = Array.from({ length: CPU_SLOTS }, () => new WorkerClient(modelWorker, 'background model reader'))
+const taken = new Set<WorkerClient>()
+
+const readingAhead = new Map<string, WorkerClient>()
+const opened = new Set<string>()
+
+async function withReader<T>(lane: Lane, key: string, run: (client: WorkerClient) => Promise<T>) {
+  if (lane === 'interactive') return run(lanes.interactive)
+  const client = spares.find((spare) => !taken.has(spare)) ?? spares[0]
+  taken.add(client)
+  readingAhead.set(key, client)
+  try {
+    return await run(client)
+  } finally {
+    taken.delete(client)
+    readingAhead.delete(key)
+    opened.delete(key)
+  }
+}
+
+// Opening a file that is already being read ahead moves its download to the front and gives its reader more workers.
+function hurry(source: FileSource, file: HurtFile, key: string, signal?: AbortSignal) {
+  source.read(file.path, { signal }).catch(() => undefined)
+  opened.add(key)
+  readingAhead
+    .get(key)
+    ?.call('grow', { workers: workerCount() })
+    .catch(() => undefined)
+}
 
 type Job = { promise: Promise<unknown>; controller: AbortController; holders: number; sent: ModelPartial | null }
 type Watcher = { progress?: Progress; partial?: OnPartial }
@@ -102,15 +133,23 @@ export async function prepareModel(
   if (cached) return cached
 
   const convert = TASKS[file.ext] === 'occt' ? source.convert : undefined
+  const inTurn = <T>(run: () => Promise<T>) => (lane === 'interactive' ? personFirst(run) : run())
   const onServer = () =>
-    shared(`${key}|server`, signal, watcher, (controller, notify, partial) =>
-      convertModel(source, file, key, convert!, lanes[lane], controller, notify, partial),
+    inTurn(() =>
+      shared(`${key}|server`, signal, watcher, (controller, notify, partial) =>
+        withReader(lane, `${key}|server`, (client) =>
+          convertModel(source, file, key, convert!, client, controller, notify, partial),
+        ),
+      ),
     )
   const limit = source.prefersServer ? OCCT_LIMIT : browserLimit(file.ext)
   if (convert && (file.size > limit || needsServer.has(key))) return onServer()
+  if (lane === 'interactive' && readingAhead.has(key)) hurry(source, file, key, signal)
   try {
-    return await shared(key, signal, watcher, (controller, notify, partial) =>
-      readModel(source, file, key, lanes[lane], controller, notify, partial),
+    return await inTurn(() =>
+      shared(key, signal, watcher, (controller, notify, partial) =>
+        withReader(lane, key, (client) => readModel(source, file, key, client, controller, notify, partial)),
+      ),
     )
   } catch (error) {
     if (TASKS[file.ext] !== 'occt' || !TOO_BIG.test(error instanceof Error ? error.message : '')) throw error
@@ -197,7 +236,7 @@ async function readModel(
         parts,
         ext: file.ext,
         name: file.name.slice(0, file.name.length - file.ext.length - 1),
-        workers: workerCount(client === lanes.background),
+        workers: workerCount(client !== lanes.interactive && !opened.has(key)),
       },
       {
         signal: controller.signal,
@@ -216,7 +255,8 @@ async function readModel(
       },
     )
     .finally(() => estimate?.stop())
-  if (bytes.byteLength > RESTART_AFTER_BYTES && !client.busy) client.restart()
+  const keeps = client === lanes.interactive ? RESTART_AFTER_BYTES : SPARE_RESTART_AFTER_BYTES
+  if (bytes.byteLength > keeps && !client.busy) client.restart()
   await cachePut(key, model, sizeOf(model))
   return model
 }

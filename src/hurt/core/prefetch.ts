@@ -11,6 +11,7 @@ import {
   pinnedGroups,
 } from './classify'
 import { readHead } from './source'
+import { hasRoom, memoryFor, onRoom } from './slots'
 import { detectEda } from './eda'
 import { isBomHtml, SNIFF_BYTES } from '../viewers/ibom/sniff'
 import { gerberBoards, type GerberBoardSet } from '../viewers/gerber/sets'
@@ -23,6 +24,7 @@ interface Job {
   keys: string[]
   rank: number
   cpu: boolean
+  memory: number
   run: () => Promise<unknown>
 }
 
@@ -35,14 +37,14 @@ const MAX_CAD_SOURCE_BYTES = 4 * 1024 * 1024
 const MAX_BLEND_BYTES = 50 * 1024 * 1024
 const STALE_RANK = 2
 const NETWORK_SLOTS = 4
-const CPU_SLOTS = 1
 const SKIP_KINDS = new Set(['submodule', 'video', 'audio'])
 
 const statuses = new Map<string, PrepStatus>()
 const listeners = new Set<() => void>()
 const planned = new Map<string, number>()
 const queue: Job[] = []
-let active = { net: 0, cpu: 0 }
+let downloading = 0
+const reading: number[] = []
 let version = 0
 
 function notify() {
@@ -131,7 +133,16 @@ async function sniffPages(source: FileSource) {
   await Promise.all(Array.from({ length: PAGE_SNIFF_CONCURRENCY }, worker))
 }
 
-function plan(source: FileSource) {
+// The same source, but its downloads give way to whatever the person opens.
+function inBackground(source: FileSource): FileSource {
+  return {
+    ...source,
+    read: (path, options) => source.read(path, { ...options, background: true }),
+  }
+}
+
+function plan(opened: FileSource) {
+  const source = inBackground(opened)
   const rank = planned.get(source.id) ?? 0
   const pinned = pinnedGroups(source.files).flatMap((g) => g.files.filter((f) => !f.hidden).map((f) => f.file))
   const rest = source.files
@@ -170,6 +181,7 @@ function plan(source: FileSource) {
         keys: set.map((f) => `${source.id}|${f.path}`),
         rank: 0,
         cpu: true,
+        memory: memoryFor(file.kind, file.size),
         run: () => import('../viewers/gerber/render').then((m) => m.renderBoard(source, set)),
       })
     } else if (file.kind === 'model') {
@@ -178,6 +190,7 @@ function plan(source: FileSource) {
         keys: [key],
         rank: 0,
         cpu: !server,
+        memory: memoryFor(file.kind, file.size),
         run: async () => {
           const { canPrepareModel, needsThree, prepareModel } = await import('../viewers/model/load')
           void import('../viewers/model/stage').then((stage) => stage.prepareStage())
@@ -193,6 +206,7 @@ function plan(source: FileSource) {
         keys: [key],
         rank: 0,
         cpu: true,
+        memory: memoryFor(file.kind, file.size),
         run: async () => {
           const bytes = await source.read(file.path)
           const head = new Uint8Array(bytes, 0, Math.min(4096, bytes.byteLength))
@@ -206,6 +220,7 @@ function plan(source: FileSource) {
         keys: [key],
         rank: 0,
         cpu: true,
+        memory: memoryFor(file.kind, file.size),
         run: () => import('../viewers/altium/load').then((m) => m.loadAltiumDesign(source, file)),
       })
     } else if (file.kind === 'librepcb' && file.ext !== 'lp') {
@@ -214,6 +229,7 @@ function plan(source: FileSource) {
         keys: [key],
         rank: 0,
         cpu: true,
+        memory: memoryFor(file.kind, file.size),
         run: () => import('../viewers/librepcb/load').then((m) => m.loadLibrePcb(source, file)),
       })
     } else if (file.kind === 'html') {
@@ -222,6 +238,7 @@ function plan(source: FileSource) {
         keys: [key],
         rank: 0,
         cpu: isBomPage(file),
+        memory: memoryFor(file.kind, file.size),
         run: async () => {
           const bytes = await source.read(file.path)
           const bom = isBomHtml(new Uint8Array(bytes))
@@ -236,10 +253,11 @@ function plan(source: FileSource) {
         keys: [key],
         rank: 0,
         cpu: true,
+        memory: memoryFor(file.kind, file.size),
         run: () => import('../viewers/office/raster').then((m) => m.decodeRaster(source, file)),
       })
     } else {
-      jobs.push({ source: source.id, keys: [key], rank: 0, cpu: false, run: () => source.read(file.path) })
+      jobs.push({ source: source.id, keys: [key], rank: 0, cpu: false, memory: 0, run: () => source.read(file.path) })
     }
   }
 
@@ -283,13 +301,13 @@ function weight(file: HurtFile) {
 function pump() {
   for (let i = 0; i < queue.length; ) {
     const job = queue[i]
-    const lane = job.cpu ? 'cpu' : 'net'
-    if (active[lane] >= (job.cpu ? CPU_SLOTS : NETWORK_SLOTS)) {
+    if (job.cpu ? !hasRoom(reading, job.memory) : downloading >= NETWORK_SLOTS) {
       i++
       continue
     }
     queue.splice(i, 1)
-    active = { ...active, [lane]: active[lane] + 1 }
+    if (job.cpu) reading.push(job.memory)
+    else downloading++
     for (const key of job.keys) statuses.set(key, 'working')
     notify()
     job
@@ -299,9 +317,12 @@ function pump() {
         () => job.keys.forEach((key) => statuses.set(key, 'failed')),
       )
       .finally(() => {
-        active = { ...active, [lane]: active[lane] - 1 }
+        if (job.cpu) reading.splice(reading.indexOf(job.memory), 1)
+        else downloading--
         notify()
         pump()
       })
   }
 }
+
+onRoom(pump)

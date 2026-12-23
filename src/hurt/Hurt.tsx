@@ -6,6 +6,7 @@ import { useLoad } from './core/useLoad'
 import { defaultFile } from './core/classify'
 import { prepSummary, preprocess, usePrepVersion } from './core/prefetch'
 import { useSizeVersion } from './core/source'
+import { turn } from './core/turns'
 import { Gate, ToolButton } from './ui/parts'
 import HurtIcon from './ui/HurtIcon'
 import ResizeHandle, { useStoredWidth } from './ui/ResizeHandle'
@@ -77,7 +78,10 @@ function Browser({
   useEffect(() => {
     if (selection) preloadViewers([selection.file.kind])
     preprocess(source, 0)
-    const rest = window.setTimeout(() => preloadViewers(new Set(source.files.map((f) => f.kind))), 1000)
+    const rest = window.setTimeout(
+      () => void turn().then(() => preloadViewers(new Set(source.files.map((f) => f.kind)))),
+      1000,
+    )
     return () => window.clearTimeout(rest)
   }, [source])
 

@@ -2,6 +2,7 @@ import bodyWorker from './body.worker.ts?worker&url'
 import { startWorker } from '../../core/workers'
 import { meshBody, type BodyJob, type MeshedBody } from './body'
 import { occtModule, startOcct, type Occt } from './occt'
+import { openPools } from './threads'
 
 const HEAP_LIMIT = 512 * 1024 * 1024
 const AHEAD_MS = 40
@@ -38,7 +39,8 @@ export class BodyPool {
   #draining = false
   #shut = 0
 
-  constructor(readonly size: number) {
+  constructor(public size: number) {
+    openPools.add(this)
     this.#seats = Array.from({ length: size }, () => null)
     this.#alone = size < 2 || typeof Worker === 'undefined'
   }
@@ -58,8 +60,16 @@ export class BodyPool {
     })
   }
 
+  grow(size: number) {
+    if (this.#alone || this.#closed || size <= this.size) return
+    this.#seats.push(...Array.from({ length: size - this.size }, () => null))
+    this.size = size
+    void this.#next()
+  }
+
   close() {
     this.#closed = true
+    openPools.delete(this)
     this.#seats.forEach((seat) => seat?.worker.terminate())
   }
 
