@@ -309,9 +309,13 @@ export class ModelScene {
         assign: (slot) => (view.surface = slot),
       })),
     )
+    // Edges take turns with see-through parts by distance, which one batch of them can't.
+    const seeThrough = views.some((view) => view.base.transparent)
     const outlines = batchLines(
       views.flatMap((view) =>
-        view.lines ? [{ mesh: view.mesh, geometry: view.lines, assign: (slot: Slot) => (view.outline = slot) }] : [],
+        view.lines && !seeThrough
+          ? [{ mesh: view.mesh, geometry: view.lines, assign: (slot: Slot) => (view.outline = slot) }]
+          : [],
       ),
       this.#edgeMaterial,
     )
