@@ -9,6 +9,7 @@ import type { MeshParams, PieceJob, ShapePlaces, SlotResult } from './piece.work
 import { planPieces, writePiece, type Piece } from './pieces'
 import { multiply, scaledMove, type Matrix } from './place'
 import { readPlaceholder } from './placeholder'
+import { OCCT_LIMIT } from '../server'
 import { PiecePool } from './pool'
 import { LARGE_SOLID, joinGroups, readPalette, splitSolid, writeGroup, writePalette, type GroupFaces } from './faces'
 import { readRecords, type StepRecords } from './records'
@@ -208,7 +209,10 @@ function largeSolids(
     const solid = splitSolid(records, shape, walk)
     if (!solid) return null
     const palette = writePalette(records, solid, shape.context, faceStyles, walk)
-    const painted = palette.looks > 0 ? pool.run<OcctResult>({ type: 'read', ...jobFor(palette.file, average) }) : null
+    const painted =
+      palette.looks > 0
+        ? pool.run<OcctResult>(() => ({ type: 'read', ...jobFor(palette.file.slice(), average) }))
+        : null
     const groups = solid.groups.map((group) =>
       pool.run<GroupFaces>(() => ({
         type: 'faces',
@@ -245,12 +249,12 @@ export async function readStepInPieces(
     if (records.names.some((name) => FACETED.has(name))) return null
     const { shapes, shells, faceStyles, write, walked, points, size } = readShapes(records)
     if (shapes.length === 0) return null
-    const outlined = pool.run<OcctResult>({
+    const outlined = pool.run<OcctResult>(() => ({
       type: 'read',
       file: write(size),
       params: { ...params, linearDeflectionType: 'absolute_value', linearDeflection: size * 1000 },
       fine: 0,
-    })
+    }))
     const guess = guessSizes(records, shapes, points)
     const jobFor = (file: Uint8Array, average: number) => ({
       file,
@@ -262,7 +266,8 @@ export async function readStepInPieces(
       const [shape] = piece.shapes
       if (piece.bytes > LARGE_SOLID && piece.shapes.length === 1) {
         const meshes = await largeSolid(shape, average).catch(() => null)
-        if (meshes) return pool.run<SlotResult[]>({ type: 'place', shape, meshes }, true)
+        if (meshes)
+          return pool.run<SlotResult[]>(() => ({ type: 'place', shape, meshes: structuredClone(meshes) }), true)
       }
       return pool.run<SlotResult[]>(() => ({
         type: 'mesh',
@@ -315,6 +320,7 @@ export async function readStepInPieces(
           await Promise.all(
             piece.shapes.map((shape) => meshPiece({ shapes: [shape], bytes: walked[shape].bytes }, true)),
           )
+        else if (content.byteLength <= OCCT_LIMIT) throw error
         else for (const { slot } of own) found.set(slot, { slot, failed: 1, parts: [null], meshes: null })
       }
     }

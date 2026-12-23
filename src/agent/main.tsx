@@ -41,7 +41,7 @@ function sourceFor(snapshot: SnapshotData) {
   const key = `${snapshot.repo}@${snapshot.sha}`
   let source = sources.get(key)
   if (!source) {
-    source = snapshotSource(repoEndpoints(snapshot.repo), snapshot)
+    source = { ...snapshotSource(repoEndpoints(snapshot.repo), snapshot), prefersServer: true }
     sources.set(key, source)
   }
   return source

@@ -75,6 +75,7 @@ export interface FileSource {
   resolveSizes?(): Promise<void>
   lfsSize?(path: string, signal?: AbortSignal): Promise<number | null>
   convert?(path: string, options?: ConvertOptions): Promise<ArrayBuffer>
+  prefersServer?: boolean
   check?(path: string, options?: ConvertOptions): Promise<KiCadReport>
   attachmentUrl?(path: string, id: string): string
   site?: string

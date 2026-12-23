@@ -3,10 +3,12 @@ import { startWorker, transferablesOf } from '../../../core/workers'
 import type { PieceReply, PieceTask, ShapePlaces } from './piece.worker'
 
 const HEAP_LIMIT = 700e6
+const MOST_TRIES = 2
 
 interface Job {
   id: number
-  task: PieceTask | (() => PieceTask)
+  task: () => PieceTask
+  tries: number
   resolve: (result: unknown) => void
   reject: (error: Error) => void
 }
@@ -35,9 +37,10 @@ export class PiecePool {
     while (this.#seats.length < this.size) this.#open()
   }
 
-  run<T>(task: PieceTask | (() => PieceTask), first = false) {
+  // The task is made when a reader is free for it, and made again when the reader crashes.
+  run<T>(task: () => PieceTask, first = false) {
     return new Promise<T>((resolve, reject) => {
-      const job: Job = { id: ++this.#nextId, task, resolve: resolve as Job['resolve'], reject }
+      const job: Job = { id: ++this.#nextId, task, tries: 0, resolve: resolve as Job['resolve'], reject }
       if (first) this.#queue.unshift(job)
       else this.#queue.push(job)
       this.#next()
@@ -61,7 +64,8 @@ export class PiecePool {
       const seat = active.find((seat) => !seat.busy) ?? (active.length < this.size ? this.#open() : null)
       if (!seat) return
       const job = this.#queue.shift()!
-      const task = typeof job.task === 'function' ? job.task() : job.task
+      const task = job.task()
+      job.tries++
       seat.busy = true
       seat.jobs.set(job.id, job)
       seat.worker.postMessage({ ...task, id: job.id }, transferablesOf(task))
@@ -102,7 +106,9 @@ export class PiecePool {
   #drop(seat: Seat, error?: Error) {
     seat.worker.terminate()
     this.#seats = this.#seats.filter((other) => other !== seat)
-    for (const job of seat.jobs.values()) job.reject(error ?? new Error('A STEP piece reader stopped.'))
+    for (const job of seat.jobs.values())
+      if (job.tries < MOST_TRIES) this.#queue.unshift(job)
+      else job.reject(error ?? new Error('A STEP piece reader stopped.'))
     this.#next()
   }
 }

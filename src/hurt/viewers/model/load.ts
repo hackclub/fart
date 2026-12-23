@@ -8,11 +8,11 @@ import { importWithThree } from './meshImport'
 import type { ModelData, ModelHistory, ModelPartial } from './analyze'
 import { mergePartial, type OnPartial } from './partial'
 import { THREEMF_UNSUPPORTED } from './threemf'
-import { browserLimit } from './server'
+import { browserLimit, OCCT_LIMIT } from './server'
 import { workerCount } from './threads'
 import { resolveReference } from '../cadsource/load'
 
-const VERSION = 19
+const VERSION = 20
 const RESTART_AFTER_BYTES = 20e6
 const SLOW_BYTES = 30e6
 const SPEED_KEY = 'hurt:read-speed'
@@ -92,7 +92,8 @@ export async function prepareModel(
     shared(`${key}|server`, signal, watcher, (controller, notify, partial) =>
       convertModel(source, file, key, convert!, lanes[lane], controller, notify, partial),
     )
-  if (convert && (file.size > browserLimit(file.ext) || needsServer.has(key))) return onServer()
+  const limit = source.prefersServer ? OCCT_LIMIT : browserLimit(file.ext)
+  if (convert && (file.size > limit || needsServer.has(key))) return onServer()
   try {
     return await shared(key, signal, watcher, (controller, notify, partial) =>
       readModel(source, file, key, lanes[lane], controller, notify, partial),

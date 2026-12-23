@@ -10,7 +10,7 @@ FART started as the file viewer reviewers use in [Fabricate](https://fabricate.h
 
 - Files are parsed in the browser, in Web Workers. Bytes come straight from `raw.githubusercontent.com` (and `media.githubusercontent.com` for Git LFS), or from the GitLab and Codeberg APIs (`src/hurt/core/hosts.ts`), and are cached in IndexedDB. Files are prepared in the background so they open instantly.
 - The Node server (`server/`) serves the built app and a small JSON API that reads file lists, commits and diffs from each host's API (`server/github.ts`, `gitlab.ts`, `forgejo.ts`, picked by `server/repos.ts`), with an in-memory cache and per-IP rate limits. Only public repositories are opened. Repositories on other hosts answer at `/api/repos/<host>/<path>/-/<action>`.
-- STEP/IGES/BREP files too large for the in-browser OpenCascade reader are converted to GLB on the server by `vendor/step2glb`, one at a time, under a memory cap (`CONVERT_MEMORY_MB`, 3 GB by default).
+- STEP files are read in pieces on several workers (`src/hurt/viewers/model/step/`). STEP/IGES/BREP files too large for the in-browser OpenCascade reader are converted to GLB on the server by `vendor/step2glb`, one at a time, under a memory cap (`CONVERT_MEMORY_MB`, 3 GB by default).
 - **Checks** in the KiCad viewer runs KiCad's own DRC and ERC (`kicad-cli`) on the design. The server (`server/checks.ts`) downloads the board, schematic sheets, `.kicad_pro` and `.kicad_dru`, one design at a time, and posts them to the KiCad worker (`server/kicad.ts`), which runs in its own deployment and keeps each report for a week. Library checks are dropped, because the worker has no KiCad libraries.
 
 ## Themes
