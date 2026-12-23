@@ -2,7 +2,10 @@ import {
   FULL_SHA,
   REF,
   SHA,
+  blobEntry,
+  cache,
   cached,
+  cacheKey,
   datesInBatches,
   encodePath,
   parseJson,
@@ -43,12 +46,12 @@ export class GitHubRepo implements RepoFiles {
   }
 
   async snapshot(ref?: string): Promise<Snapshot | null> {
+    const early = !ref && this.#unknown() ? this.#tree('HEAD') : null
     const head = ref ? await this.#resolve(ref) : await this.#headSha()
     if (!head) return null
     return this.#cached(['snapshot', head], SNAPSHOT_TTL, async () => {
-      const tree = await apiGet<{ tree?: unknown; truncated?: boolean }>(
-        `/repos/${this.repo}/git/trees/${encodePath(head)}?recursive=1`,
-      )
+      const latest = await early
+      const tree = latest?.sha === head ? latest : await this.#tree(head)
       if (!tree || !Array.isArray(tree.tree)) return null
       return {
         repo: this.repo,
@@ -153,10 +156,33 @@ export class GitHubRepo implements RepoFiles {
     })
   }
 
+  // A repository opened for the first time asks for its details, latest commit and files together, not in turn.
+  #unknown() {
+    return cache.get(cacheKey(this.repo, ['metadata'])) === undefined
+  }
+
+  #tree(head: string) {
+    return this.#cached(['tree', head], 0, () =>
+      apiGet<{ sha?: string; tree?: unknown; truncated?: boolean }>(
+        `/repos/${this.repo}/git/trees/${encodePath(head)}?recursive=1`,
+      ),
+    )
+  }
+
+  #latest() {
+    return this.#cached(['latest'], 0, async () => {
+      const commits = await apiGet<GitCommit[]>(`/repos/${this.repo}/commits?per_page=1`)
+      return (Array.isArray(commits) && commits[0]?.sha) || null
+    })
+  }
+
   async #headSha() {
+    const early = this.#unknown() ? this.#latest() : null
     const branch = (await this.#metadata())?.branch
     if (!branch) return null
     return this.#cached(['head', branch], HEAD_TTL, async () => {
+      const latest = await early
+      if (latest) return latest
       const data = await apiGet<{ object?: { sha?: string } }>(
         `/repos/${this.repo}/git/ref/heads/${encodePath(branch)}`,
       )
@@ -172,6 +198,8 @@ export class GitHubRepo implements RepoFiles {
 interface GitTreeEntry {
   path: string
   type: string
+  mode?: string
+  sha?: string
   size?: number
 }
 
@@ -195,7 +223,7 @@ interface GitCompareFile {
 }
 
 function fileEntry(entry: GitTreeEntry) {
-  if (entry.type === 'blob') return [{ path: entry.path, size: Number(entry.size) || 0 }]
+  if (entry.type === 'blob') return [blobEntry(entry, entry.size, entry.sha)]
   if (entry.type === 'commit') return [{ path: entry.path, size: 0, submodule: true }]
   return []
 }

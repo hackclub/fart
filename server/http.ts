@@ -29,7 +29,18 @@ export interface Snapshot {
   branch: string | null
   sha: string
   truncated: boolean
-  files: { path: string; size: number; submodule?: boolean }[]
+  // `sha` is the file's git blob id, left out for symlinks and submodules.
+  files: { path: string; size: number; sha?: string; submodule?: boolean }[]
+}
+
+const SYMLINK = '120000'
+
+export function blobEntry(entry: { path: string; mode?: string }, size: unknown, sha: string | undefined) {
+  return {
+    path: entry.path,
+    size: Number(size) || 0,
+    ...(sha && FULL_SHA.test(sha) && entry.mode !== SYMLINK ? { sha } : {}),
+  }
 }
 
 export interface CommitEntry {
@@ -94,8 +105,13 @@ export function encodePath(path: string) {
     .join('/')
 }
 
+export function cacheKey(repo: string, key: string[]) {
+  return JSON.stringify(['repo', repo, ...key])
+}
+
+// A `ttl` of 0 only shares the request between callers waiting for it at the same time.
 export function cached<T>(repo: string, key: string[], ttl: number, load: () => Promise<T | null>) {
-  return cache.fetch<T>(JSON.stringify(['repo', repo, ...key]), ttl, load)
+  return cache.fetch<T>(cacheKey(repo, key), ttl, load)
 }
 
 export function parseJson<T>(text: string | null | undefined): T | null {

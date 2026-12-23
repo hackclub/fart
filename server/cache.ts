@@ -30,7 +30,7 @@ export class Cache {
 
   set(key: string, value: unknown, ttlMs: number) {
     this.delete(key)
-    if (value === null || value === undefined) return
+    if (value === null || value === undefined || ttlMs <= 0) return
     const size = JSON.stringify(value)?.length ?? 0
     if (size > this.maxBytes / 4) return
     this.#entries.set(key, { value, size, expires: Date.now() + ttlMs })

@@ -2,7 +2,10 @@ import {
   FULL_SHA,
   REF,
   SHA,
+  blobEntry,
+  cache,
   cached,
+  cacheKey,
   datesInBatches,
   parseJson,
   request,
@@ -19,9 +22,10 @@ const SEGMENT = /^(?!\.\.?$)[A-Za-z0-9_.][A-Za-z0-9_.-]*$/
 const MAX_DEPTH = 21
 const TREE_PAGE = 100
 const TREE_PAGES = 50
+const TREE_CONCURRENCY = 6
 // GraphQL refuses queries over 200 complexity points, and each path costs about two.
 const SIZE_BATCH = 80
-const SIZE_CONCURRENCY = 4
+const SIZE_CONCURRENCY = 6
 const COMMIT_PAGE = 100
 // Each path's last commit costs about 17 of the same 200 points.
 const DATE_BATCH = 10
@@ -72,7 +76,7 @@ export class GitLabRepo implements RepoFiles {
         sha: head,
         truncated: tree.truncated,
         files: tree.entries.flatMap((entry) => {
-          if (entry.type === 'blob') return [{ path: entry.path, size: sizes.get(entry.path) ?? 0 }]
+          if (entry.type === 'blob') return [blobEntry(entry, sizes.get(entry.path), entry.id)]
           if (entry.type === 'commit') return [{ path: entry.path, size: 0, submodule: true }]
           return []
         }),
@@ -171,18 +175,33 @@ export class GitLabRepo implements RepoFiles {
     return `${this.rawUrl(sha, path)}&lfs=true`
   }
 
+  // GitLab counts the pages of all but the largest trees, so those load side by side; the rest follow the links.
   async #tree(head: string) {
-    const entries: GitLabTreeEntry[] = []
-    let url: string | null =
-      `${this.#project}/repository/tree?recursive=true&pagination=keyset&per_page=${TREE_PAGE}&ref=${encodeURIComponent(head)}`
-    for (let page = 0; url && page < TREE_PAGES; page++) {
+    const pages: GitLabTreeEntry[][] = []
+    const load = async (page: number) => {
+      const url = `${this.#project}/repository/tree?recursive=true&per_page=${TREE_PAGE}&page=${page}&ref=${encodeURIComponent(head)}`
       const response = await request(url, { event: 'gitlab_api_error', headers: headers() })
       const batch = parseJson<GitLabTreeEntry[]>(response?.text)
       if (!response || !Array.isArray(batch)) return null
-      entries.push(...batch)
-      url = nextLink(response.headers.get('link'))
+      pages[page - 1] = batch
+      return { total: Number(response.headers.get('x-total-pages')) || 0, more: !!response.headers.get('x-next-page') }
     }
-    return { entries, truncated: url !== null }
+    const first = await load(1)
+    if (!first) return null
+    const last = Math.min(first.total, TREE_PAGES)
+    let next = 2
+    let failed = false
+    const worker = async () => {
+      while (!failed && next <= last) if (!(await load(next++))) failed = true
+    }
+    await Promise.all(Array.from({ length: TREE_CONCURRENCY }, worker))
+    let more = first.total ? first.total > TREE_PAGES : first.more
+    while (!first.total && more && !failed && next <= TREE_PAGES) {
+      const page = await load(next++)
+      if (page) more = page.more
+      else failed = true
+    }
+    return failed ? null : { entries: pages.flat(), truncated: more }
   }
 
   async #sizes(head: string, paths: string[]) {
@@ -232,10 +251,20 @@ export class GitLabRepo implements RepoFiles {
     })
   }
 
+  #latest() {
+    return this.#cached(['latest'], 0, async () => {
+      const commits = await apiGet<GitLabCommit[]>(`${this.#project}/repository/commits?per_page=1`)
+      return (Array.isArray(commits) && commits[0]?.id) || null
+    })
+  }
+
   async #headSha() {
+    const early = cache.get(cacheKey(this.repo, ['metadata'])) === undefined ? this.#latest() : null
     const branch = (await this.#metadata())?.branch
     if (!branch) return null
     return this.#cached(['head', branch], HEAD_TTL, async () => {
+      const latest = await early
+      if (latest) return latest
       const data = await apiGet<{ commit?: { id?: string } }>(
         `${this.#project}/repository/branches/${encodeURIComponent(branch)}`,
       )
@@ -249,8 +278,10 @@ export class GitLabRepo implements RepoFiles {
 }
 
 interface GitLabTreeEntry {
+  id?: string
   path: string
   type: string
+  mode?: string
 }
 
 interface GitLabDates {
@@ -287,9 +318,4 @@ function headers(): Record<string, string> {
 
 async function apiGet<T>(url: string, limit?: number): Promise<T | null> {
   return parseJson<T>((await request(url, { event: 'gitlab_api_error', headers: headers(), limit }))?.text)
-}
-
-function nextLink(header: string | null) {
-  const next = header?.match(/<([^>]+)>;\s*rel="next"/)?.[1]
-  return next?.startsWith(`${API}/`) ? next : null
 }

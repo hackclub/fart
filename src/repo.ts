@@ -18,7 +18,7 @@ export function repoFrom(input: string): string | null {
   return repoAt(url.hostname, url.pathname.split('/').filter(Boolean).map(decode))
 }
 
-export function repoFromLocation(location: Location): string | null {
+export function repoFromLocation(location: Pick<Location, 'pathname' | 'search'>): string | null {
   const query = new URLSearchParams(location.search).get('repo')
   if (query) return repoFrom(query)
   const parts = location.pathname.split('/').filter(Boolean).map(decode)
