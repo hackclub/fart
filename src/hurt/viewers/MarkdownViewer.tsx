@@ -10,6 +10,7 @@ const EXTERNAL = /^[a-z][a-z0-9+.-]*:/i
 const ALERT = /^\[!(note|tip|important|warning|caution)\]\s*/i
 const GITHUB_VIDEO = /^https:\/\/github\.com\/(?:user-attachments\/assets|[^/]+\/[^/]+\/assets\/\d+)\/[0-9a-f-]{36}$/i
 const GITHUB_ATTACHMENT = /^https:\/\/github\.com\/user-attachments\/assets\/([0-9a-f-]{36})$/i
+const SHORTCODE = /(?<![a-z0-9]):([a-z0-9_+-]+):(?![a-z0-9])/gi
 const POINTER_SIZE = 200
 const MEDIA_ATTRIBUTES = [
   ['img, video, audio, source, track', 'src'],
@@ -17,7 +18,11 @@ const MEDIA_ATTRIBUTES = [
 ] as const
 
 async function render(source: FileSource, file: HurtFile, text: string, signal: AbortSignal) {
-  const [{ marked }, { default: DOMPurify }] = await Promise.all([import('marked'), import('dompurify')])
+  const [{ marked }, { default: DOMPurify }, { default: emoji }] = await Promise.all([
+    import('marked'),
+    import('dompurify'),
+    import('../vendor/emoji.json'),
+  ])
   const html = await marked.parse(text, { gfm: true, breaks: false })
   const template = document.createElement('template')
   template.innerHTML = DOMPurify.sanitize(html, {
@@ -106,6 +111,17 @@ async function render(source: FileSource, file: HurtFile, text: string, signal: 
     const n = slugs.get(base) ?? 0
     slugs.set(base, n + 1)
     if (!heading.id) heading.id = `user-content-${n ? `${base}-${n}` : base}`
+  }
+
+  const texts = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) =>
+      node.parentElement?.closest('code, pre') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  })
+  for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+    if (!node.textContent?.includes(':')) continue
+    node.textContent = node.textContent.replace(SHORTCODE, (code, name: string) =>
+      Object.hasOwn(emoji, name) ? emoji[name as keyof typeof emoji] : code,
+    )
   }
 
   for (const quote of content.querySelectorAll('blockquote')) {
