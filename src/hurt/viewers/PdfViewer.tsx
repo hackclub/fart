@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
+import type { PDFDataRangeTransport, PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import type { ViewerProps } from '../types'
 import { useLoad } from '../core/useLoad'
 import { formatBytes } from '../core/format'
 import { startWorker } from '../core/workers'
 import { Gate, ToolButton, Toolbar } from '../ui/parts'
+import { pdfRanges, RANGE_CHUNK } from './pdfRanges'
 
 const PDF_DATA = Object.fromEntries(
   Object.entries(
@@ -58,20 +59,38 @@ export default function PdfViewer({ file, source }: ViewerProps) {
   const [page, setPage] = useState(1)
   const state = useLoad(
     async ({ signal, progress }) => {
-      const bytes = await source.read(file.path, {
+      const reader = pdfjs()
+      const whole = source.read(file.path, {
         signal,
         onProgress: (l, t) => progress(t ? l / t : null, 'Downloading'),
       })
+      const failed = whole.then(() => new Promise<never>(() => undefined))
+      for (const promise of [reader, failed]) promise.catch(() => undefined)
+      const open = async (data: { data: Uint8Array } | { range: PDFDataRangeTransport }): Promise<Loaded> => {
+        const task = (await reader).getDocument({
+          ...data,
+          rangeChunkSize: RANGE_CHUNK,
+          disableAutoFetch: true,
+          disableStream: true,
+          cMapPacked: true,
+          BinaryDataFactory: PdfData,
+        })
+        try {
+          const doc = await Promise.race([task.promise, failed])
+          const { width, height } = (await Promise.race([doc.getPage(1), failed])).getViewport({ scale: 1 })
+          signal.throwIfAborted()
+          return { task, doc, width, height }
+        } catch (error) {
+          void task.destroy()
+          throw error
+        }
+      }
+      const range = pdfRanges(await reader, source, file, whole, signal)
+      const early = range && (await open({ range }).catch(() => null))
+      if (early) return early
+      const bytes = await whole
       progress(null, 'Opening document')
-      const lib = await pdfjs()
-      const task = lib.getDocument({
-        data: new Uint8Array(bytes.slice(0)),
-        cMapPacked: true,
-        BinaryDataFactory: PdfData,
-      })
-      const doc = await task.promise
-      const first = (await doc.getPage(1)).getViewport({ scale: 1 })
-      return { task, doc, width: first.width, height: first.height } satisfies Loaded
+      return open({ data: new Uint8Array(bytes.slice(0)) })
     },
     [source.id, file.path],
   )
