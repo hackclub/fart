@@ -2,16 +2,10 @@
 
 #include "importer.hpp"
 
-#include <TopoDS_Shape.hxx>
-
 class ImporterBrep : public Importer
 {
 public:
-    ImporterBrep ();
+    using Importer::Importer;
 
-    virtual Result LoadFile (const std::vector<std::uint8_t>& fileContent, const ImportParams& params) override;
-    virtual NodePtr GetRootNode () const override;
-
-private:
-    TopoDS_Shape shape;
+    virtual bool Load (Bytes& bytes) override;
 };

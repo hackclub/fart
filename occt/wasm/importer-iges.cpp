@@ -1,40 +1,20 @@
 #include "importer-iges.hpp"
-#include "importer-utils.hpp"
 
-#include <TDocStd_Document.hxx>
 #include <IGESCAFControl_Reader.hxx>
 
-ImporterIges::ImporterIges () :
-    ImporterXcaf ()
+#include <cstdio>
+#include <fstream>
+
+bool ImporterIges::TransferToDocument (Bytes& bytes)
 {
-
-}
-
-bool ImporterIges::TransferToDocument (const std::vector<std::uint8_t>& fileContent)
-{
-    // IGESCAFControl_Reader::ReadStream is not implemented, so the stream
-    // should be written to a temporary file to import the content from
-    std::string dummyFileName = "temp.igs";
-    std::ofstream dummyFile;
-    dummyFile.open (dummyFileName, std::ios::binary);
-    dummyFile.write ((char*) fileContent.data (), fileContent.size ());
-    dummyFile.close ();
-
-    IGESCAFControl_Reader igesCafReader;
-    igesCafReader.SetColorMode (true);
-    igesCafReader.SetNameMode (true);
-
-    IFSelect_ReturnStatus readStatus = igesCafReader.ReadFile (dummyFileName.c_str ());
-    if (readStatus != IFSelect_RetDone) {
-        std::remove (dummyFileName.c_str ());
-        return false;
-    }
-
-    if (!igesCafReader.Transfer (document)) {
-        std::remove (dummyFileName.c_str ());
-        return false;
-    }
-
-    std::remove (dummyFileName.c_str ());
-    return true;
+    // IGESCAFControl_Reader::ReadStream is not implemented, so the reader needs a file.
+    const char* path = "temp.igs";
+    std::ofstream (path, std::ios::binary).write (reinterpret_cast<const char*> (bytes.data ()), bytes.size ());
+    Bytes ().swap (bytes);
+    IGESCAFControl_Reader reader;
+    reader.SetColorMode (true);
+    reader.SetNameMode (true);
+    const bool read = reader.ReadFile (path) == IFSelect_RetDone;
+    std::remove (path);
+    return read && reader.Transfer (document);
 }
