@@ -8,6 +8,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 occt="${OCCT_NATIVE:-$here/../../occt/work/native}"
 importer="$here/../../occt/wasm"
 
-g++ -O2 -std=c++17 -include cstdint -I"$occt/include/opencascade" -I"$importer" \
+g++ -O2 -s -std=c++17 -include cstdint -I"$occt/include/opencascade" -I"$importer" \
   "$here/step2mesh.cpp" "$importer"/importer*.cpp "$importer"/shape-index.cpp -o "$out" \
   -Wl,--start-group "$occt"/lib/*.a -Wl,--end-group -lpthread -ldl
