@@ -7,7 +7,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && vite build -c vite.reader.config.ts",
     "start": "node server/index.ts",
     "check": "tsc -p tsconfig.json && tsc -p tsconfig.node.json && tsc -p src/hurt/kicanvas/tsconfig.json",
     "format": "prettier --write 'src/**/*.{ts,tsx}' 'server/**/*.ts' vite.config.ts",

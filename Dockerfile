@@ -14,7 +14,9 @@ COPY occt/source.env occt/fetch.sh occt/build.sh occt/
 COPY occt/patches occt/patches
 RUN occt/fetch.sh && occt/build.sh native && rm -rf occt/work/occt occt/work/native/build occt/.cache
 COPY vendor/step2glb vendor/step2glb
-RUN sh vendor/step2glb/build.sh /usr/local/bin/step2glb
+COPY vendor/step2mesh vendor/step2mesh
+COPY occt/wasm occt/wasm
+RUN sh vendor/step2glb/build.sh /usr/local/bin/step2glb && sh vendor/step2mesh/build.sh /usr/local/bin/step2mesh
 
 FROM base AS build
 WORKDIR /app
@@ -48,13 +50,14 @@ RUN apt-get update -qq && \
 # The server only needs node; the bundled package managers are dead weight with their own CVEs.
 RUN rm -rf /usr/local/lib/node_modules /opt/yarn-* \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
-ENV NODE_ENV=production PORT=3000
+ENV NODE_ENV=production PORT=3000 STEP2MESH_PATH=/usr/local/bin/step2mesh
 WORKDIR /app
-COPY --from=occt /usr/local/bin/step2glb /usr/local/bin/step2glb
+COPY --from=occt /usr/local/bin/step2glb /usr/local/bin/step2mesh /usr/local/bin/
 COPY --from=build /app/package.json ./
 COPY --from=build /app/server server
-COPY --from=build /app/src/repo.ts src/repo.ts
+COPY --from=build /app/src/repo.ts /app/src/modelStore.ts src/
 COPY --from=build /app/dist dist
+COPY --from=build /app/reader reader
 USER node
 EXPOSE 3000
 CMD ["node", "server/index.ts"]
