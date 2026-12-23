@@ -18,6 +18,7 @@ const FACETED = new Set(['FACETED_BREP', 'POLY_LOOP'])
 const TRIES = 64
 const LEAST_WORKERS = 3
 const WALK_ALLOWANCE = 40
+const MODULE_WAIT = 150
 const GUESS_ERROR = 0.005
 const SMALLEST_DEFLECTION = 1e-7
 
@@ -76,6 +77,15 @@ function findCopies(records: StepRecords, shapes: ShapeRecords[]) {
     return { source: i, move: null }
   })
   return { sources, copies }
+}
+
+// The first of every kind of large solid, which has to be meshed whatever turns out to be a copy of it.
+function largeShapes(shapes: ShapeRecords[]) {
+  const kinds = new Set<string>()
+  const first = shapes.flatMap(({ bytes, key }, i) =>
+    bytes > LARGE_SOLID && !kinds.has(key) && kinds.add(key) ? [i] : [],
+  )
+  return first.sort((a, b) => shapes[b].bytes - shapes[a].bytes)
 }
 
 function readSlots(outline: OcctResult, shells: { shape: number; shell: number }[], size: number) {
@@ -226,14 +236,15 @@ export async function readStepInPieces(
   partial: OnPartial,
   background: boolean,
 ): Promise<SplitModel | null> {
-  const module = await occtModule()
-  const records = readRecords(content)
-  if (records.names.some((name) => FACETED.has(name))) return null
-  const { shapes, shells, faceStyles, write, walked, points, size } = readShapes(records)
-  if (shapes.length === 0) return null
-
+  const module = occtModule()
   const pool = new PiecePool(poolSize(background), module)
   try {
+    await Promise.race([module, new Promise((resolve) => setTimeout(resolve, MODULE_WAIT))])
+    pool.warm()
+    const records = readRecords(content)
+    if (records.names.some((name) => FACETED.has(name))) return null
+    const { shapes, shells, faceStyles, write, walked, points, size } = readShapes(records)
+    if (shapes.length === 0) return null
     const outlined = pool.run<OcctResult>({
       type: 'read',
       file: write(size),
@@ -241,8 +252,6 @@ export async function readStepInPieces(
       fine: 0,
     })
     const guess = guessSizes(records, shapes, points)
-    const { sources, copies } = findCopies(records, walked)
-    const pieces = planPieces(walked, sources)
     const jobFor = (file: Uint8Array, average: number) => ({
       file,
       params: { ...params, linearDeflectionType: 'absolute_value', linearDeflection: deflection(average, params) },
@@ -260,13 +269,19 @@ export async function readStepInPieces(
         ...jobFor(writePiece(records, shapes, walked, piece), average),
       }))
     }
-    const early = pieces.map((piece) => {
-      const average = guess?.get(piece.shapes[0])
-      if (!average) return null
+    const early = new Map<number, { average: number; results: Promise<SlotResult[]> }>()
+    const startEarly = (piece: Piece) => {
+      const [first] = piece.shapes
+      const average = guess?.get(first)
+      if (!average || early.has(first)) return
       const results = mesh(piece, average)
       results.catch(() => null)
-      return { average, results }
-    })
+      early.set(first, { average, results })
+    }
+    for (const shape of largeShapes(walked)) startEarly({ shapes: [shape], bytes: walked[shape].bytes })
+    const { sources, copies } = findCopies(records, walked)
+    const pieces = planPieces(walked, sources)
+    pieces.forEach(startEarly)
     const outline = await outlined
     const slots = readSlots(outline, shells, size)
     const sizes = sizesOf(slots, points)
@@ -282,11 +297,12 @@ export async function readStepInPieces(
     })
     const sender = partialSender(partial, slots.length)
     const found = new Map<number, SlotResult>()
-    const meshPiece = async (piece: Piece, started: (typeof early)[number]): Promise<void> => {
+    const meshPiece = async (piece: Piece, isNew = false): Promise<void> => {
       const own = piece.shapes.flatMap((shape) => places.get(shape)?.places ?? [])
       if (own.length === 0) return
       const average = sizes.get(slots[own[0].slot].root) ?? 0
       try {
+        const started = isNew ? null : early.get(piece.shapes[0])
         const close = started && Math.abs(started.average / average - 1) < GUESS_ERROR
         for (const result of await (close ? started.results : mesh(piece, average))) {
           found.set(result.slot, result)
@@ -297,12 +313,12 @@ export async function readStepInPieces(
       } catch (error) {
         if (piece.shapes.length > 1)
           await Promise.all(
-            piece.shapes.map((shape) => meshPiece({ shapes: [shape], bytes: walked[shape].bytes }, null)),
+            piece.shapes.map((shape) => meshPiece({ shapes: [shape], bytes: walked[shape].bytes }, true)),
           )
         else for (const { slot } of own) found.set(slot, { slot, failed: 1, parts: [null], meshes: null })
       }
     }
-    await Promise.all(pieces.map((piece, i) => meshPiece(piece, early[i])))
+    await Promise.all(pieces.map((piece) => meshPiece(piece)))
     const model = joinParts(outline, found, groups)
     return model
   } finally {

@@ -56,6 +56,8 @@ export type PieceReply =
 
 let module: WebAssembly.Module
 let reader: Promise<Occt>
+let start: () => void
+const started = new Promise<void>((resolve) => (start = resolve))
 let give: (places: Map<number, ShapePlaces>) => void
 const placed = new Promise<Map<number, ShapePlaces>>((resolve) => (give = resolve))
 
@@ -134,9 +136,10 @@ self.onmessage = async ({ data }: MessageEvent<PieceRequest>) => {
   if (data.type === 'start') {
     module = data.module
     reader = startOcct(module)
-    return
+    return start()
   }
   if (data.type === 'places') return give(new Map(data.places.map((places) => [places.shape, places])))
+  await started
   try {
     const result = await run(data)
     send({ type: 'done', id: data.id, result }, transferablesOf(result))

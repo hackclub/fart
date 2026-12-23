@@ -2,6 +2,7 @@ import { MISSING, bodyText, refsOf, splitArgs, typeFlags, type StepRecords } fro
 import { pointReader, type Vector } from './shapes'
 
 const ARC_STEP = Math.PI / 18
+const BULGE = 1.5
 
 const cross = (a: Vector, b: Vector): Vector => [
   a[1] * b[2] - a[2] * b[1],
@@ -27,7 +28,8 @@ export function frameReader(records: StepRecords) {
   }
 }
 
-// Points that reach about as far as the shape does, in the file's own units.
+// Points that reach about as far as the shape does, in the file's own units. The poles of a surface can lie well outside
+// its edges, so they only count when the surface bulges out far beyond them.
 export function extentReader(records: StepRecords) {
   const { types, names } = records
   const point = pointReader(records)
@@ -37,10 +39,13 @@ export function extentReader(records: StepRecords) {
   const vertex = code('VERTEX_POINT')
   const round = typeFlags(records, ['CIRCLE', 'ELLIPSE'])
   const wrapped = typeFlags(records, ['SURFACE_CURVE', 'SEAM_CURVE', 'INTERSECTION_CURVE'])
-  const poles = typeFlags(
-    records,
-    names.filter((name) => /^(B_SPLINE|QUASI_UNIFORM|UNIFORM|BEZIER)_/.test(name)),
-  )
+  const splines = (kind: string) =>
+    typeFlags(
+      records,
+      names.filter((name) => /^(B_SPLINE|QUASI_UNIFORM|UNIFORM|BEZIER)_/.test(name) && name.includes(kind)),
+    )
+  const curves = splines('CURVE')
+  const surfaces = splines('SURFACE')
   const cartesian = code('CARTESIAN_POINT')
 
   const arc = (record: number, out: number[]) => {
@@ -68,22 +73,32 @@ export function extentReader(records: StepRecords) {
 
   return (shape: Uint32Array) => {
     const out: number[] = []
+    const poles: number[] = []
     for (const record of shape) {
       const type = types[record]
       if (type === vertex) {
         const ref = refsOf(records, record)[0]
         if (ref !== undefined && ref !== MISSING) out.push(...point(ref))
       } else if (type === edge) arc(record, out)
-      else if (poles[type] || type === 0) {
+      else if (curves[type] || surfaces[type] || type === 0) {
+        const list = curves[type] || (type === 0 && /B_SPLINE_CURVE/.test(bodyText(records, record))) ? out : poles
         for (const ref of refsOf(records, record))
-          if (ref !== MISSING && types[ref] === cartesian) out.push(...point(ref))
+          if (ref !== MISSING && types[ref] === cartesian) list.push(...point(ref))
       }
     }
-    return Float64Array.from(out)
+    return Float64Array.from(poles.length > 0 && sizeOf(poles) > sizeOf(out) * BULGE ? [...out, ...poles] : out)
   }
 }
 
-export function growBox(box: number[], points: Float64Array, matrix: ArrayLike<number>, scale: number) {
+const IDENTITY = Array.from({ length: 16 }, (_, i) => (i % 5 === 0 ? 1 : 0))
+
+function sizeOf(points: number[]) {
+  const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]
+  growBox(box, points, IDENTITY, 1)
+  return points.length > 0 ? averageSize(box) : 0
+}
+
+export function growBox(box: number[], points: ArrayLike<number>, matrix: ArrayLike<number>, scale: number) {
   for (let i = 0; i < points.length; i += 3)
     for (let k = 0; k < 3; k++) {
       const v =

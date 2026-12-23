@@ -27,8 +27,13 @@ export class PiecePool {
 
   constructor(
     readonly size: number,
-    private readonly module: WebAssembly.Module,
+    private readonly module: Promise<WebAssembly.Module>,
   ) {}
+
+  // Starts the readers before there is work for them.
+  warm() {
+    while (this.#seats.length < this.size) this.#open()
+  }
 
   run<T>(task: PieceTask | (() => PieceTask), first = false) {
     return new Promise<T>((resolve, reject) => {
@@ -71,7 +76,10 @@ export class PiecePool {
       event.preventDefault()
       this.#drop(seat, new Error(event.message || 'A STEP piece reader crashed.'))
     }
-    worker.postMessage({ type: 'start', module: this.module })
+    this.module.then(
+      (module) => worker.postMessage({ type: 'start', module }),
+      (error) => this.#drop(seat, error),
+    )
     if (this.#places) worker.postMessage({ type: 'places', places: this.#places })
     this.#seats.push(seat)
     return seat
