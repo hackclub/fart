@@ -1,81 +1,87 @@
 #include "importer.hpp"
 
-#include <fstream>
+#include <BRepBndLib.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepTools.hxx>
+#include <Bnd_Box.hxx>
+#include <Precision.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
+#include <UnitsMethods.hxx>
 
-Color::Color () :
-    r (0),
-    g (0),
-    b (0)
+double AverageSize (const TopoDS_Shape& shape)
 {
-
+    Bnd_Box box;
+    BRepBndLib::Add (shape, box, false);
+    if (box.IsVoid ()) {
+        return -1;
+    }
+    Standard_Real xMin, yMin, zMin, xMax, yMax, zMax;
+    box.Get (xMin, yMin, zMin, xMax, yMax, zMax);
+    return ((xMax - xMin) + (yMax - yMin) + (zMax - zMin)) / 3.0;
 }
 
-Color::Color (double r, double g, double b) :
-    r (r),
-    g (g),
-    b (b)
+Importer::Importer (const ImportParams& params) :
+    params (params)
 {
-
-}
-
-Face::Face ()
-{
-
-}
-
-Face::~Face ()
-{
-
-}
-
-Mesh::Mesh ()
-{
-
-}
-
-Mesh::~Mesh ()
-{
-
-}
-
-Node::Node ()
-{
-
-}
-
-Node::~Node ()
-{
-
-}
-
-ImportParams::ImportParams () :
-    linearUnit (LinearUnit::Millimeter),
-    linearDeflectionType (LinearDeflectionType::BoundingBoxRatio),
-    linearDeflection (0.001),
-    angularDeflection (0.5)
-{
-
-}
-
-Importer::Importer ()
-{
-
 }
 
 Importer::~Importer ()
 {
-
 }
 
-Importer::Result Importer::LoadFile (const std::string& filePath, const ImportParams& params)
+bool Importer::GetFaceColor (const TopoDS_Face&, Color&) const
 {
-    std::ifstream inputStream (filePath, std::ios::binary);
-    if (!inputStream.is_open ()) {
-        return Importer::Result::FileNotFound;
-    }
+    return false;
+}
 
-    std::vector<std::uint8_t> fileContent (std::istreambuf_iterator<char> (inputStream), {});
-    Importer::Result result = LoadFile (fileContent, params);
-    inputStream.close ();
-    return result;
+void Importer::Describe (MeshItem&) const
+{
+}
+
+void Importer::Tessellate (const MeshItem& mesh, double linearDeflection) const
+{
+    double deflection = linearDeflection > 0 ? linearDeflection : params.linearDeflection;
+    if (params.linearDeflectionType == ImportParams::LinearDeflectionType::BoundingBoxRatio) {
+        deflection *= mesh.size;
+        if (deflection < Precision::Confusion ()) {
+            deflection = UnitsMethods::GetLengthUnitScale (UnitsMethods_LengthUnit_Millimeter, params.linearUnit);
+        }
+    }
+    if (linearDeflection > 0) {
+        BRepTools::Clean (mesh.shape);
+    }
+    BRepMesh_IncrementalMesh mesher (mesh.shape, deflection, Standard_False, params.angularDeflection);
+}
+
+void Importer::EnumerateFaces (const MeshItem& mesh, const FaceVisitor& onFace)
+{
+    TopExp_Explorer ex (mesh.shape, TopAbs_FACE, mesh.looseFaces ? TopAbs_SHELL : TopAbs_SHAPE);
+    for (; ex.More (); ex.Next ()) {
+        onFace (TopoDS::Face (ex.Current ()));
+    }
+}
+
+void Importer::AddMeshes (const TopoDS_Shape& shape, double size, NodeItem& node)
+{
+    const auto add = [&] (const TopoDS_Shape& part, bool looseFaces) {
+        MeshItem mesh;
+        mesh.shape = part;
+        mesh.looseFaces = looseFaces;
+        mesh.size = size;
+        if (!looseFaces) {
+            Describe (mesh);
+        }
+        node.meshes.push_back ((int) meshes.size ());
+        meshes.push_back (std::move (mesh));
+    };
+    for (TopExp_Explorer ex (shape, TopAbs_SOLID); ex.More (); ex.Next ()) {
+        add (ex.Current (), false);
+    }
+    for (TopExp_Explorer ex (shape, TopAbs_SHELL, TopAbs_SOLID); ex.More (); ex.Next ()) {
+        add (ex.Current (), false);
+    }
+    if (TopExp_Explorer (shape, TopAbs_FACE, TopAbs_SHELL).More ()) {
+        add (shape, true);
+    }
 }

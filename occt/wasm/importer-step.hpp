@@ -5,8 +5,8 @@
 class ImporterStep : public ImporterXcaf
 {
 public:
-    ImporterStep ();
+    using ImporterXcaf::ImporterXcaf;
 
-private:
-    virtual bool TransferToDocument (const std::vector<std::uint8_t>& fileContent) override;
+protected:
+    virtual bool TransferToDocument (Bytes& bytes) override;
 };
