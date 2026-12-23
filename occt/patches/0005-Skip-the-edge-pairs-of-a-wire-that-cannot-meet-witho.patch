@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Liam Newbill <98195512+destroyer796@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 16:26:38 -0500
+Subject: [PATCH 5/7] Skip the edge pairs of a wire that cannot meet without
+ looking them up each time
+
+ShapeFix_IntersectionTool::FixSelfIntersectWire compares every pair of edges in
+a wire, and for each pair fetched both edges and searched the map of boxes, so
+the wires of engraved text and of board outlines, with a few hundred edges, took
+seconds. The boxes are now listed once by edge number and a pair whose boxes are
+apart is passed over at once; the list is made again after anything that may
+have changed the wire. The result is the same.
+
+diff --git a/src/ShapeFix/ShapeFix_IntersectionTool.cxx b/src/ShapeFix/ShapeFix_IntersectionTool.cxx
+index cd0f9cae..c27ef67d 100644
+--- a/src/ShapeFix/ShapeFix_IntersectionTool.cxx
++++ b/src/ShapeFix/ShapeFix_IntersectionTool.cxx
+@@ -45,6 +45,8 @@
+ #include <TopoDS_Wire.hxx>
+ #include <TopTools_SequenceOfShape.hxx>
+ 
++#include <vector>
++
+ // gka 06.09.04 BUG 6555 shape is modified always independently either intersection was fixed or not
+ //=================================================================================================
+ 
+@@ -940,6 +942,11 @@ Standard_Boolean ShapeFix_IntersectionTool::FixSelfIntersectWire(Handle(ShapeExt
+   NbCut                       = 0;
+   Standard_Integer nbReplaced = 0;
+   Standard_Boolean isDone     = Standard_False;
++
++  // Boxes by edge number, null for an edge that is skipped. Looking every pair up in the wire and
++  // the map made wires of a few hundred edges (text, KiCad board outlines) take seconds.
++  std::vector<const Bnd_Box2d*> anEdgeBoxes;
++  Standard_Boolean              isBoxesValid = Standard_False;
+   for (Standard_Integer num1 = 1; num1 < sewd->NbEdges() && NbSplit < 30; num1++)
+   {
+     // for each edge from first wire
+@@ -948,6 +955,20 @@ Standard_Boolean ShapeFix_IntersectionTool::FixSelfIntersectWire(Handle(ShapeExt
+       // for each edge from second wire
+       if (num1 == 1 && num2 == sewd->NbEdges())
+         continue;
++      if (!isBoxesValid)
++      {
++        anEdgeBoxes.assign(sewd->NbEdges() + 1, nullptr);
++        for (Standard_Integer i = 1; i <= sewd->NbEdges(); i++)
++        {
++          const TopoDS_Edge anEdge = sewd->Edge(i);
++          if (!BRep_Tool::Degenerated(anEdge))
++            anEdgeBoxes[i] = boxes.Seek(anEdge);
++        }
++        isBoxesValid = Standard_True;
++      }
++      if (!anEdgeBoxes[num1] || !anEdgeBoxes[num2]
++          || anEdgeBoxes[num1]->IsOut(*anEdgeBoxes[num2]))
++        continue;
+       TopoDS_Edge edge1 = sewd->Edge(num1);
+       TopoDS_Edge edge2 = sewd->Edge(num2);
+       if (edge1.IsSame(edge2))
+@@ -975,6 +996,8 @@ Standard_Boolean ShapeFix_IntersectionTool::FixSelfIntersectWire(Handle(ShapeExt
+         Inter.Perform(C1, d1, C2, d2, tolint, tolint);
+         if (!Inter.IsDone())
+           continue;
++        // the code below may split, cut or replace edges
++        isBoxesValid = Inter.NbPoints() == 0 && Inter.NbSegments() == 0;
+         // intersection is point
+         if (Inter.NbPoints() > 0 && Inter.NbPoints() < 3)
+         {

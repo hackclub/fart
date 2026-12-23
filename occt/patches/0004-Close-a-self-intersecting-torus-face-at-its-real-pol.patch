@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Liam Newbill <98195512+destroyer796@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 13:56:57 -0500
-Subject: [PATCH 4/4] Close a self-intersecting torus face at its real pole
+Subject: [PATCH 4/7] Close a self-intersecting torus face at its real pole
 
 When a face on a self-intersecting torus (major radius smaller than minor) has
 only one wire running around the axis, as in Onshape's DEGENERATE_TOROIDAL_SURFACE

@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Liam Newbill <98195512+destroyer796@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 16:26:38 -0500
+Subject: [PATCH 6/7] Copy a shape in ShapeBuild_ReShape::Apply only once
+ something in it has changed
+
+Apply made an empty copy of every shape it visited and filled it subshape by
+subshape, then threw the copy away when nothing had been replaced, which is
+nearly always. The copy is now made at the first subshape that did change, with
+the ones before it added then. The result is the same.
+
+diff --git a/src/ShapeBuild/ShapeBuild_ReShape.cxx b/src/ShapeBuild/ShapeBuild_ReShape.cxx
+index cccf85b1..de4e1eee 100644
+--- a/src/ShapeBuild/ShapeBuild_ReShape.cxx
++++ b/src/ShapeBuild/ShapeBuild_ReShape.cxx
+@@ -196,17 +196,36 @@ TopoDS_Shape ShapeBuild_ReShape::Apply(const TopoDS_Shape& shape, const TopAbs_S
+ 
+   BRep_Builder B;
+ 
+-  TopoDS_Shape       result = shape.EmptyCopied();
+-  TopAbs_Orientation orient = shape.Orientation(); // JR/Hp: or -> orient
+-  result.Orientation(TopAbs_FORWARD);              // protect against INTERNAL or EXTERNAL shapes
+-  Standard_Boolean modif     = Standard_False;
+-  Standard_Integer locStatus = myStatus;
++  // The copy is only made once a modified subshape is found: copying an edge copies its curves,
++  // and nearly every call finds nothing to modify.
++  TopoDS_Shape       result;
++  TopAbs_Orientation orient     = shape.Orientation(); // JR/Hp: or -> orient
++  Standard_Boolean   modif      = Standard_False;
++  Standard_Integer   locStatus  = myStatus;
++  Standard_Integer   aNbKept    = 0;
++  const auto         copyResult = [&]() {
++    result = shape.EmptyCopied();
++    result.Orientation(TopAbs_FORWARD); // protect against INTERNAL or EXTERNAL shapes
++    TopoDS_Iterator aKept(shape, Standard_False);
++    for (Standard_Integer i = 0; i < aNbKept; i++, aKept.Next())
++      B.Add(result, aKept.Value());
++  };
+ 
+   // apply recorded modifications to subshapes
+   for (TopoDS_Iterator it(shape, Standard_False); it.More(); it.Next())
+   {
+     const TopoDS_Shape& sh = it.Value();
+     newsh                  = Apply(sh, until);
++    if (result.IsNull())
++    {
++      if (newsh == sh)
++      {
++        aNbKept++;
++        locStatus |= ShapeExtend::EncodeStatus(ShapeExtend_DONE3);
++        continue;
++      }
++      copyResult();
++    }
+     if (newsh != sh)
+     {
+       if (ShapeExtend::DecodeStatus(myStatus, ShapeExtend_DONE4))
