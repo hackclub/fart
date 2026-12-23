@@ -63,7 +63,7 @@ function appearance(shape: { colour: number[] | null; faceColours: (number[] | n
   return colors.some((color) => color !== null) ? colors : null
 }
 
-const SPLIT_BYTES = 4e6
+const SPLIT_BYTES = 2.5e6
 
 const READ_MS = { base: 180, megabyte: 180, megabyteSquared: 3.2 }
 const READ_MS_EACH: Record<string, number> = {
