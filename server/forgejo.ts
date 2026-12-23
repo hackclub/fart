@@ -2,6 +2,7 @@ import {
   FULL_SHA,
   REF,
   SHA,
+  blobEntry,
   cached,
   encodePath,
   parseJson,
@@ -68,7 +69,7 @@ export class ForgejoRepo implements RepoFiles {
         if (!tree || typeof tree !== 'object') return null
         const entries = tree.tree ?? []
         for (const entry of entries) {
-          if (entry.type === 'blob') files.push({ path: entry.path, size: Number(entry.size) || 0 })
+          if (entry.type === 'blob') files.push(blobEntry(entry.path, Number(entry.size) || 0, entry.sha))
           else if (entry.type === 'commit') files.push({ path: entry.path, size: 0, submodule: true })
         }
         seen += entries.length
@@ -203,6 +204,7 @@ export class ForgejoRepo implements RepoFiles {
 }
 
 interface ForgejoTreeEntry {
+  sha?: string
   path: string
   type: string
   size?: number

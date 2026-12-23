@@ -1,5 +1,6 @@
 import type { Server } from 'node:http'
 import { Cache } from './cache.ts'
+import { storable } from '../src/modelStore.ts'
 
 const MAX_BODY_BYTES = 1024 * 1024
 const TIMEOUT_MS = 15_000
@@ -29,7 +30,8 @@ export interface Snapshot {
   branch: string | null
   sha: string
   truncated: boolean
-  files: { path: string; size: number; submodule?: boolean }[]
+  // `blob` is the git blob id, given for models the server may keep read (src/modelStore.ts).
+  files: { path: string; size: number; submodule?: boolean; blob?: string }[]
 }
 
 export interface CommitEntry {
@@ -85,6 +87,10 @@ export async function datesInBatches(
   }
   await Promise.all(Array.from({ length: DATE_CONCURRENCY }, worker))
   return answered ? Object.fromEntries(dates) : null
+}
+
+export function blobEntry(path: string, size: number, blob: string | undefined) {
+  return blob && storable(path) ? { path, size, blob } : { path, size }
 }
 
 export function encodePath(path: string) {

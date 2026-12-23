@@ -2,9 +2,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, join, normalize, resolve, sep } from 'node:path'
+import { pipeline } from 'node:stream'
+import { createBrotliDecompress } from 'node:zlib'
 import { closeServer, log, shutdownDeadline, type RepoFiles } from './http.ts'
 import { openRepo } from './repos.ts'
 import * as conversion from './conversion.ts'
+import * as models from './models.ts'
 import * as checks from './checks.ts'
 import * as memory from './memory.ts'
 import { RateLimit } from './rateLimit.ts'
@@ -16,7 +19,7 @@ const PORT = Number(process.env.PORT ?? 3000)
 const DIST = resolve(import.meta.dirname, '../dist')
 const MINUTE = 60 * 1000
 const FULL_SHA = /^[0-9a-f]{40}$/
-const ACTIONS = new Set(['commits', 'dates', 'compare', 'convert', 'converted', 'check', 'attachment'])
+const ACTIONS = new Set(['commits', 'dates', 'compare', 'convert', 'converted', 'prepare', 'check', 'attachment'])
 // Bearer tokens for apps (Fabricate, Half Life) that convert on behalf of their own reviewers.
 const CONVERT_TOKENS = tokens(process.env.CONVERT_TOKENS)
 // Bearer tokens for AI agents using the review tools at /mcp; apps with a convert token may use them too.
@@ -24,6 +27,8 @@ const AGENT_TOKENS = [...tokens(process.env.AGENT_TOKENS), ...CONVERT_TOKENS]
 // The agent page runs in headless Chromium on this loopback-only port; requests on it are the server's own.
 const AGENT_PORT = Number(process.env.AGENT_PORT ?? 3101)
 const MCP_BODY_LIMIT = 1024 * 1024
+// Under the 50 s the ingress allows a request.
+const PREPARE_WAIT_MS = 25_000
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -52,6 +57,7 @@ const csp = index ? contentSecurityPolicy(index) : ''
 const limits = {
   api: new RateLimit(240, MINUTE),
   convert: new RateLimit(20, 60 * MINUTE),
+  prepare: new RateLimit(60, 60 * MINUTE),
   check: new RateLimit(30, 60 * MINUTE),
 }
 
@@ -73,6 +79,7 @@ const server = createServer(listener).listen(PORT, () =>
   log('listening', {
     port: PORT,
     converter: conversion.converter() ?? null,
+    models: models.available(),
     kicad: checks.available(),
     agent: agentAvailable(),
     memory: memory.status(),
@@ -91,6 +98,7 @@ async function shutdown(signal: string) {
   await Promise.all([
     closeServer(server, deadline),
     Promise.race([conversion.stop(), deadline]),
+    Promise.race([models.stop(), deadline]),
     Promise.race([checks.stop(), deadline]),
   ])
   // The agent page fetches through the loopback port, so it stays open until the agent tool calls are done.
@@ -110,6 +118,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (url.pathname === '/mcp') return mcp(req, res)
   if (url.pathname.startsWith('/api/')) return api(req, res, url)
   if (url.pathname === '/agent.html' && !internal(req)) return text(res, 404, 'Not found')
+  if (url.pathname.startsWith('/models/')) return storedModel(req, res, url)
   if (url.pathname.startsWith('/agent-datasheet/')) return datasheet(req, res, url)
   if (req.method !== 'GET' && req.method !== 'HEAD') return text(res, 405, 'Method not allowed')
   return serveStatic(req, res, url)
@@ -119,7 +128,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const route = apiRoute(url.pathname)
   if (!route) return json(res, 404, { error: 'Not found.' })
   const { segments, action } = route
-  const method = action === 'convert' || action === 'check' ? 'POST' : 'GET'
+  const method = action === 'convert' || action === 'prepare' || action === 'check' ? 'POST' : 'GET'
   if (req.method !== method && !(method === 'GET' && req.method === 'HEAD'))
     return json(res, 405, { error: 'Method not allowed.' })
 
@@ -160,9 +169,45 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     case 'convert':
     case 'converted':
       return convertAction(res, files, url, action, ip, trusted)
+    case 'prepare':
+      return prepareAction(res, files, url, ip, trusted)
     case 'check':
       return checkAction(res, files, url, ip, trusted)
   }
+}
+
+// Reads a model for everybody. The blob id comes from this server's own file list, never from the caller.
+async function prepareAction(res: ServerResponse, files: RepoFiles, url: URL, ip: string, trusted: boolean) {
+  if (!models.available()) return json(res, 503, { error: "Reading models on the server isn't set up here." })
+  const path = url.searchParams.get('path') ?? ''
+  const sha = url.searchParams.get('sha') ?? ''
+  const urgent = url.searchParams.has('urgent')
+  const snapshot = trusted ? await files.snapshot(sha) : await files.snapshot()
+  const blob = snapshot?.sha === sha ? snapshot.files.find((f) => f.path === path)?.blob : undefined
+  if (!blob) return json(res, 422, { error: "That file can't be read on the server." })
+  const limit = urgent ? limits.convert : limits.prepare
+  if (!trusted && !models.known(path, blob) && !limit.allow(ip))
+    return json(res, 429, { error: 'You have opened a lot of models recently. Try again later.' })
+  models.prepare(files, sha, path, blob, urgent)
+  if (urgent) await models.settled(path, blob, PREPARE_WAIT_MS)
+  return json(res, 200, models.prepare(files, sha, path, blob, urgent))
+}
+
+// Named by content and never changed, so browsers and the CDN may keep them for good.
+function storedModel(req: IncomingMessage, res: ServerResponse, url: URL) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return text(res, 405, 'Method not allowed')
+  const model = models.stored(url.pathname)
+  if (!model) return text(res, 404, 'Not found')
+  const brotli = /\bbr\b/.test(String(req.headers['accept-encoding'] ?? ''))
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    Vary: 'Accept-Encoding',
+    ...(brotli ? { 'Content-Encoding': 'br', 'Content-Length': String(model.size) } : {}),
+  })
+  if (req.method === 'HEAD') return res.end()
+  const file = createReadStream(model.file)
+  pipeline(brotli ? [file, res] : [file, createBrotliDecompress(), res], () => undefined)
 }
 
 async function checkAction(res: ServerResponse, files: RepoFiles, url: URL, ip: string, trusted: boolean) {

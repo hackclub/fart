@@ -1,4 +1,5 @@
 import type { CommitData, CompareData, ConvertOptions, FileSource, KiCadReport, ShipMark, SnapshotData } from '../types'
+import { storedPath } from '../../modelStore'
 import { repoSource } from './source'
 
 const SNAPSHOT_TTL_MS = 60 * 1000
@@ -10,6 +11,7 @@ export interface RepoEndpoints {
   compare: string
   convert: string
   converted: string
+  prepare: string
   check: string
   attachment: string
 }
@@ -27,6 +29,7 @@ function endpointsAt(files: string, base: string): RepoEndpoints {
     compare: `${base}/compare`,
     convert: `${base}/convert`,
     converted: `${base}/converted`,
+    prepare: `${base}/prepare`,
     check: `${base}/check`,
     attachment: `${base}/attachment`,
   }
@@ -52,8 +55,11 @@ export function loadRepo(endpoints: RepoEndpoints): Promise<LoadedRepo> {
 }
 
 export function snapshotSource(endpoints: RepoEndpoints, snapshot: SnapshotData): FileSource {
+  const blobs = new Map(snapshot.files.flatMap((f) => (f.blob ? [[f.path, f.blob] as const] : [])))
   return {
     ...repoSource(snapshot),
+    stored: (path) => (blobs.has(path) ? storedPath(blobs.get(path)!, path) : null),
+    prepare: (path, options) => prepareOnServer(endpoints, snapshot.sha, path, options),
     convert: (path, options) => convertOnServer(endpoints, snapshot.sha, path, options),
     check: (path, options) => checkOnServer(endpoints, snapshot.sha, path, options),
     attachmentUrl: (path, id) => `${endpoints.attachment}?${new URLSearchParams({ path, id })}`,
@@ -112,6 +118,29 @@ async function convertOnServer(endpoints: RepoEndpoints, sha: string, path: stri
   })
   if (!response.ok) throw new Error(`The server answered ${response.status}.`)
   return response.arrayBuffer()
+}
+
+// Resolves to where the model is once the server has read it; without `urgent` it only asks and resolves to null.
+async function prepareOnServer(
+  endpoints: RepoEndpoints,
+  sha: string,
+  path: string,
+  { urgent, signal, onStatus }: ConvertOptions & { urgent?: boolean } = {},
+) {
+  const query = new URLSearchParams({ sha, path, ...(urgent ? { urgent: '' } : {}) })
+  for (;;) {
+    onStatus?.('Reading the model on the server')
+    const response = await fetch(`${endpoints.prepare}?${query}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      signal,
+    })
+    const status = (await response.json().catch(() => null)) as { state: string; url?: string; error?: string } | null
+    if (!response.ok || !status || status.state === 'failed')
+      throw new Error(status?.error ?? `The server answered ${response.status}.`)
+    if (status.state === 'done') return status.url ?? null
+    if (!urgent) return null
+  }
 }
 
 const CHECK_LIMIT_MS = 10 * 60 * 1000

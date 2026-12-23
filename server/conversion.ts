@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, accessSync, constants } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rename, rm, stat, open } from 'node:fs/promises'
+import { mkdir, mkdtemp, rename, rm, stat, open } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, extname, join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
@@ -9,6 +9,7 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { pipeline } from 'node:stream/promises'
 import { createInterface } from 'node:readline'
 import { log, type RepoFiles } from './http.ts'
+import { prune } from './disk.ts'
 import * as memory from './memory.ts'
 
 const EXTENSIONS = new Set(['step', 'stp', 'iges', 'igs', 'brep', 'brp'])
@@ -41,7 +42,7 @@ export interface Status {
   expires?: number
 }
 
-class Failure extends Error {}
+export class Failure extends Error {}
 
 const states = new Map<string, Status>()
 const queue: { key: string; files: RepoFiles; sha: string; path: string; priority: boolean }[] = []
@@ -101,6 +102,10 @@ export function converted(repo: string, sha: string, path: string) {
   const result = status(repo, sha, path)
   if (result?.state !== 'done' || !result.file) return null
   return { file: join(STORE_DIR, result.file), size: result.size ?? 0 }
+}
+
+export function busy() {
+  return running
 }
 
 async function drain() {
@@ -168,7 +173,7 @@ async function run(key: string, files: RepoFiles, sha: string, path: string) {
   }
 }
 
-async function download(files: RepoFiles, sha: string, path: string, target: string) {
+export async function download(files: RepoFiles, sha: string, path: string, target: string) {
   await fetchTo(files.rawUrl(sha, path), target, files.site)
   const pointer = await lfsPointer(target)
   if (!pointer) return
@@ -295,26 +300,8 @@ async function store(output: string) {
     if (error.code !== 'EXDEV') throw error
     await pipeline(createReadStream(output), createWriteStream(join(STORE_DIR, file)))
   })
-  await prune(file)
+  await prune(STORE_DIR, '.glb', STORE_LIMIT, file)
   return { file, size }
-}
-
-// Drops the least recently converted models once the store passes its size cap.
-async function prune(keep: string) {
-  const names = (await readdir(STORE_DIR)).filter((name) => name.endsWith('.glb'))
-  const files = await Promise.all(
-    names.map(async (name) => ({
-      name,
-      ...(await stat(join(STORE_DIR, name)).catch(() => ({ size: 0, mtimeMs: 0 }))),
-    })),
-  )
-  let total = files.reduce((sum, f) => sum + f.size, 0)
-  for (const f of files.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
-    if (total <= STORE_LIMIT) break
-    if (f.name === keep) continue
-    await rm(join(STORE_DIR, f.name), { force: true })
-    total -= f.size
-  }
 }
 
 function keyFor(repo: string, sha: string, path: string) {

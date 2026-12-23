@@ -75,6 +75,8 @@ export interface FileSource {
   resolveSizes?(): Promise<void>
   lfsSize?(path: string, signal?: AbortSignal): Promise<number | null>
   convert?(path: string, options?: ConvertOptions): Promise<ArrayBuffer>
+  stored?(path: string): string | null
+  prepare?(path: string, options?: ConvertOptions & { urgent?: boolean }): Promise<string | null>
   check?(path: string, options?: ConvertOptions): Promise<KiCadReport>
   attachmentUrl?(path: string, id: string): string
   site?: string
@@ -88,7 +90,7 @@ export interface SnapshotData {
   branch: string | null
   sha: string
   truncated: boolean
-  files: { path: string; size: number; submodule?: boolean }[]
+  files: { path: string; size: number; submodule?: boolean; blob?: string }[]
 }
 
 export interface ShipMark {

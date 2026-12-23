@@ -2,6 +2,7 @@ import {
   FULL_SHA,
   REF,
   SHA,
+  blobEntry,
   cached,
   datesInBatches,
   parseJson,
@@ -72,7 +73,7 @@ export class GitLabRepo implements RepoFiles {
         sha: head,
         truncated: tree.truncated,
         files: tree.entries.flatMap((entry) => {
-          if (entry.type === 'blob') return [{ path: entry.path, size: sizes.get(entry.path) ?? 0 }]
+          if (entry.type === 'blob') return [blobEntry(entry.path, sizes.get(entry.path) ?? 0, entry.id)]
           if (entry.type === 'commit') return [{ path: entry.path, size: 0, submodule: true }]
           return []
         }),
@@ -249,6 +250,7 @@ export class GitLabRepo implements RepoFiles {
 }
 
 interface GitLabTreeEntry {
+  id?: string
   path: string
   type: string
 }

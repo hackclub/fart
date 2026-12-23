@@ -1,6 +1,7 @@
 import type * as THREE from 'three'
 import modelWorker from './model.worker.ts?worker&url'
 import type { FileSource, HurtFile } from '../../types'
+import { MODEL_VERSION } from '../../../modelStore'
 import { cacheGet, cachePut, sizeOf } from '../../core/cache'
 import { WorkerClient } from '../../core/workers'
 import { formatBytes } from '../../core/format'
@@ -8,9 +9,10 @@ import { importWithThree } from './meshImport'
 import type { ModelData, ModelHistory } from './analyze'
 import { THREEMF_UNSUPPORTED } from './threemf'
 import { OCCT_LIMIT } from './server'
+import { readOnServer, storedOr } from './stored'
 import { resolveReference } from '../cadsource/load'
 
-const VERSION = 19
+const VERSION = MODEL_VERSION
 const RESTART_AFTER_BYTES = 20e6
 const SLOW_BYTES = 30e6
 const SPEED_KEY = 'hurt:read-speed'
@@ -86,7 +88,14 @@ export async function prepareModel(
   if (convert && (file.size > OCCT_LIMIT || needsServer.has(key))) return onServer()
   try {
     return await shared(key, signal, progress, (controller, notify) =>
-      readModel(source, file, key, lanes[lane], controller, notify),
+      storedOr(
+        source,
+        file,
+        controller.signal,
+        notify,
+        (model) => cachePut(key, model, sizeOf(model)),
+        (signal, notify) => readModel(source, file, key, lanes[lane], signal, notify),
+      ),
     )
   } catch (error) {
     if (TASKS[file.ext] !== 'occt' || !TOO_BIG.test(error instanceof Error ? error.message : '')) throw error
@@ -137,19 +146,18 @@ async function readModel(
   file: HurtFile,
   key: string,
   client: WorkerClient,
-  controller: AbortController,
+  signal: AbortSignal,
   notify: Progress,
 ) {
   const task = TASKS[file.ext]
   if (task === 'occt' && file.size > OCCT_LIMIT) throw tooLarge(file.size)
   const bytes = await source.read(file.path, {
-    signal: controller.signal,
+    signal,
     onProgress: (loaded, total) => notify(total ? loaded / total : null, 'Downloading'),
   })
   checkContent(bytes)
   if (task === 'occt' && bytes.byteLength > OCCT_LIMIT) throw tooLarge(bytes.byteLength)
-  const parts =
-    task === 'sldasm' ? await assemblyParts(source, file, bytes, client, controller.signal, notify) : undefined
+  const parts = task === 'sldasm' ? await assemblyParts(source, file, bytes, client, signal, notify) : undefined
   const slow = task !== 'stl' && bytes.byteLength > SLOW_BYTES
   notify(null, 'Processing')
   let estimate: Estimate | null = null
@@ -163,7 +171,7 @@ async function readModel(
       task,
       { bytes, parts, ext: file.ext, name: file.name.slice(0, file.name.length - file.ext.length - 1) },
       {
-        signal: controller.signal,
+        signal,
         onProgress: (message, expect) => {
           finish()
           if (!expect)
@@ -248,6 +256,12 @@ async function convertModel(
   controller: AbortController,
   notify: Progress,
 ) {
+  const read = await readOnServer(source, file, controller.signal, notify).catch(() => null)
+  controller.signal.throwIfAborted()
+  if (read) {
+    await cachePut(key, read, sizeOf(read))
+    return read
+  }
   const estimate = estimated(notify, (SERVER_MS_PER_MB * file.size) / 1e6 + SERVER_MS)
   estimate.update('Too big for the browser, so converting it on the server')
   const bytes = await convert(file.path, { signal: controller.signal, onStatus: estimate.update }).finally(

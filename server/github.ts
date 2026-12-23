@@ -2,6 +2,7 @@ import {
   FULL_SHA,
   REF,
   SHA,
+  blobEntry,
   cached,
   datesInBatches,
   encodePath,
@@ -173,6 +174,7 @@ interface GitTreeEntry {
   path: string
   type: string
   size?: number
+  sha?: string
 }
 
 interface GitCommit {
@@ -195,7 +197,7 @@ interface GitCompareFile {
 }
 
 function fileEntry(entry: GitTreeEntry) {
-  if (entry.type === 'blob') return [{ path: entry.path, size: Number(entry.size) || 0 }]
+  if (entry.type === 'blob') return [blobEntry(entry.path, Number(entry.size) || 0, entry.sha)]
   if (entry.type === 'commit') return [{ path: entry.path, size: 0, submodule: true }]
   return []
 }

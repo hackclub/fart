@@ -116,6 +116,11 @@ export function available() {
   return chromium() !== null && !!process.env.AGENT_PAGE_URL
 }
 
+// Agent calls in progress.
+export function working() {
+  return busy > 0
+}
+
 export class Tab {
   readonly sessionId: string
   readonly targetId: string
