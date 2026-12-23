@@ -17,15 +17,7 @@ import { readStepInPieces } from './step/split'
 import { readThreeMf, THREEMF_UNSUPPORTED, threeMfModel } from './threemf'
 import { partialSender, type OnPartial } from './partial'
 import { wireIndices } from './wire'
-import {
-  loadOcct,
-  meshParams,
-  partsFromOcct,
-  readInTurn,
-  RETRY_DEFLECTION,
-  unmeshed,
-  type OcctFormat,
-} from './occt'
+import { loadOcct, meshParams, partsFromOcct, readInTurn, RETRY_DEFLECTION, unmeshed, type OcctFormat } from './occt'
 import { BodyPool } from './pool'
 import type { BodyJob, MeshedBody } from './body'
 import {
@@ -146,8 +138,7 @@ async function readOcct(
   partial: OnPartial,
 ) {
   const content = new Uint8Array(bytes as ArrayBuffer)
-  const split =
-    ext === 'step' || ext === 'stp' ? await readSplit(content, workers as number, progress, partial) : null
+  const split = ext === 'step' || ext === 'stp' ? await readSplit(content, workers as number, progress, partial) : null
   if (split) return split
   const { faceted, origin, expect } = ext === 'step' || ext === 'stp' ? readStepText(content) : {}
   if (faceted) {

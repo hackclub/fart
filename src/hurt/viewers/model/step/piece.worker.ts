@@ -100,8 +100,10 @@ function placedParts(shape: ShapePlaces | undefined, all: OcctMesh[]): SlotResul
     const own = shape.shells > 1 ? [all[shell]] : all
     const meshes = own.map((mesh) => ({ ...placedMesh(mesh, matrix), name: '', color }))
     const failed = own.filter(isUnmeshed).length
-    if (shape.raw) return { slot, failed, parts: [], meshes: meshes.map(copied) }
-    return { slot, failed, parts: meshes.map(analyzed), meshes: null }
+    // Placed more than once, a shape's arrays are shared by its copies, which are changed and moved apart from each other.
+    const separate = shape.raw || shape.places.length > 1 ? meshes.map(copied) : meshes
+    if (shape.raw) return { slot, failed, parts: [], meshes: separate }
+    return { slot, failed, parts: separate.map(analyzed), meshes: null }
   })
 }
 

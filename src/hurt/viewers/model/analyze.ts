@@ -1,18 +1,8 @@
 import { transferablesOf } from '../../core/workers'
+import { buildChains, faceBoundaries, featureEdges, weldPositions, type EdgeSet } from './edges'
 import type { StepOrigin, UpAxis } from './stepHeader'
 
-export const EDGE_CURVE = 0
-export const EDGE_LINE = 1
-export const EDGE_CIRCLE = 2
-export const EDGE_ARC = 3
-
-export interface EdgeSet {
-  points: Float32Array
-  offsets: Uint32Array
-  kinds: Uint8Array
-  circles: Float32Array
-  corners: Float32Array
-}
+export { EDGE_ARC, EDGE_CIRCLE, EDGE_CURVE, EDGE_LINE, type EdgeSet } from './edges'
 
 export interface ModelPart {
   name: string
@@ -138,7 +128,6 @@ export interface PartInput {
 }
 
 export const DEFAULT_COLOR = 0xb6c0be
-const FEATURE_ANGLE = Math.cos((30 * Math.PI) / 180)
 const MAX_FEATURE_TRIANGLES = 3_000_000
 const FLAT_NORMAL = 0.995
 const UP_DOMINANCE = 2
@@ -157,9 +146,9 @@ export function analyzePart(input: PartInput): ModelPart {
   const weld = weldPositions(position, Math.max(diagonal * 1e-5, 1e-7))
   const triangles = index.length / 3
   const segments = input.faces
-    ? faceBoundaries(index, input.faces, weld.ids, weld.count)
+    ? faceBoundaries(index, input.faces, weld.ids)
     : triangles <= MAX_FEATURE_TRIANGLES
-      ? featureEdges(position, index, weld.ids, weld.count)
+      ? featureEdges(position, index, weld.ids)
       : new Uint32Array(0)
 
   return {
@@ -209,12 +198,16 @@ function repairNonFinite(position: Float32Array, index: Uint32Array) {
 
 function surfaceStats(position: Float32Array, index: Uint32Array) {
   const bounds = new Float32Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity])
-  for (let i = 0; i < position.length; i += 3) {
-    for (let k = 0; k < 3; k++) {
-      const v = position[i + k]
-      if (v < bounds[k]) bounds[k] = v
-      if (v > bounds[k + 3]) bounds[k + 3] = v
+  for (let k = 0; k < 3; k++) {
+    let min = Infinity
+    let max = -Infinity
+    for (let i = k; i < position.length; i += 3) {
+      const v = position[i]
+      if (v < min) min = v
+      if (v > max) max = v
     }
+    bounds[k] = min
+    bounds[k + 3] = max
   }
   let area = 0
   let volume = 0
@@ -237,122 +230,14 @@ function surfaceStats(position: Float32Array, index: Uint32Array) {
     const vx = cx - ax,
       vy = cy - ay,
       vz = cz - az
-    area += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2
+    const nx = uy * vz - uz * vy,
+      ny = uz * vx - ux * vz,
+      nz = ux * vy - uy * vx
+    area += Math.sqrt(nx * nx + ny * ny + nz * nz) / 2
     volume += (ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)) / 6
   }
   if (!Number.isFinite(bounds[0])) bounds.fill(0)
   return { bounds, area, volume }
-}
-
-function weldPositions(position: Float32Array, tolerance: number) {
-  const count = position.length / 3
-  const inverse = 1 / tolerance
-  let size = 1
-  while (size < count * 2) size <<= 1
-  const mask = size - 1
-  const table = new Int32Array(size).fill(-1)
-  const ids = new Uint32Array(count)
-  const representative = new Uint32Array(count)
-  let welded = 0
-  for (let i = 0; i < count; i++) {
-    const x = Math.round(position[i * 3] * inverse)
-    const y = Math.round(position[i * 3 + 1] * inverse)
-    const z = Math.round(position[i * 3 + 2] * inverse)
-    let slot = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) & mask
-    for (;;) {
-      const id = table[slot]
-      if (id < 0) {
-        table[slot] = welded
-        representative[welded] = i
-        ids[i] = welded++
-        break
-      }
-      const r = representative[id] * 3
-      if (
-        Math.round(position[r] * inverse) === x &&
-        Math.round(position[r + 1] * inverse) === y &&
-        Math.round(position[r + 2] * inverse) === z
-      ) {
-        ids[i] = id
-        break
-      }
-      slot = (slot + 1) & mask
-    }
-  }
-  return { ids, count: welded, representative: representative.subarray(0, welded) }
-}
-
-function faceBoundaries(index: Uint32Array, faces: Uint32Array, ids: Uint32Array, width: number) {
-  const seen = new Set<number>()
-  const out: number[] = []
-  const local = new Map<number, number>()
-  for (let f = 0; f < faces.length; f += 2) {
-    local.clear()
-    for (let t = faces[f]; t <= faces[f + 1]; t++) {
-      for (let k = 0; k < 3; k++) {
-        const a = ids[index[t * 3 + k]]
-        const b = ids[index[t * 3 + ((k + 1) % 3)]]
-        if (a === b) continue
-        const key = a < b ? a * width + b : b * width + a
-        local.set(key, (local.get(key) ?? 0) + 1)
-      }
-    }
-    for (const [key, uses] of local) {
-      if (uses !== 1 || seen.has(key)) continue
-      seen.add(key)
-      out.push(Math.floor(key / width), key % width)
-    }
-  }
-  return Uint32Array.from(out)
-}
-
-function featureEdges(position: Float32Array, index: Uint32Array, ids: Uint32Array, width: number) {
-  const triangles = index.length / 3
-  const normals = new Float32Array(triangles * 3)
-  for (let t = 0; t < triangles; t++) {
-    const a = index[t * 3] * 3
-    const b = index[t * 3 + 1] * 3
-    const c = index[t * 3 + 2] * 3
-    const ux = position[b] - position[a],
-      uy = position[b + 1] - position[a + 1],
-      uz = position[b + 2] - position[a + 2]
-    const vx = position[c] - position[a],
-      vy = position[c + 1] - position[a + 1],
-      vz = position[c + 2] - position[a + 2]
-    const nx = uy * vz - uz * vy,
-      ny = uz * vx - ux * vz,
-      nz = ux * vy - uy * vx
-    const length = Math.hypot(nx, ny, nz) || 1
-    normals[t * 3] = nx / length
-    normals[t * 3 + 1] = ny / length
-    normals[t * 3 + 2] = nz / length
-  }
-  const SMOOTH = -1
-  const SHARP = -2
-  const edges = new Map<number, number>()
-  for (let t = 0; t < triangles; t++) {
-    for (let k = 0; k < 3; k++) {
-      const a = ids[index[t * 3 + k]]
-      const b = ids[index[t * 3 + ((k + 1) % 3)]]
-      if (a === b) continue
-      const key = a < b ? a * width + b : b * width + a
-      const other = edges.get(key)
-      if (other === undefined) {
-        edges.set(key, t)
-      } else if (other >= 0) {
-        const dot =
-          normals[t * 3] * normals[other * 3] +
-          normals[t * 3 + 1] * normals[other * 3 + 1] +
-          normals[t * 3 + 2] * normals[other * 3 + 2]
-        edges.set(key, dot < FEATURE_ANGLE ? SHARP : SMOOTH)
-      }
-    }
-  }
-  const out: number[] = []
-  for (const [key, state] of edges) {
-    if (state !== SMOOTH) out.push(Math.floor(key / width), key % width)
-  }
-  return Uint32Array.from(out)
 }
 
 function faceVertexColors(
@@ -379,143 +264,6 @@ export function writeColor(colors: Uint8Array, vertex: number, color: number) {
   colors[vertex * 3] = (color >> 16) & 255
   colors[vertex * 3 + 1] = (color >> 8) & 255
   colors[vertex * 3 + 2] = color & 255
-}
-
-function buildChains(
-  position: Float32Array,
-  representative: Uint32Array,
-  segments: Uint32Array,
-  diagonal: number,
-): EdgeSet {
-  const segmentCount = segments.length / 2
-  const degree = new Map<number, number[]>()
-  for (let s = 0; s < segmentCount; s++) {
-    for (const node of [segments[s * 2], segments[s * 2 + 1]]) {
-      const list = degree.get(node)
-      if (list) list.push(s)
-      else degree.set(node, [s])
-    }
-  }
-
-  const used = new Uint8Array(segmentCount)
-  const points: number[] = []
-  const offsets: number[] = [0]
-  const kinds: number[] = []
-  const circles: number[] = []
-  const corners: number[] = []
-  const at = (node: number) => {
-    const v = representative[node] * 3
-    return [position[v], position[v + 1], position[v + 2]] as const
-  }
-
-  const walk = (start: number, first: number) => {
-    const chain: number[] = [start]
-    let node = start
-    let segment = first
-    for (;;) {
-      used[segment] = 1
-      const next = segments[segment * 2] === node ? segments[segment * 2 + 1] : segments[segment * 2]
-      chain.push(next)
-      node = next
-      const links = degree.get(node)!
-      if (links.length !== 2 || node === start) break
-      const onward = links[0] === segment ? links[1] : links[0]
-      if (used[onward]) break
-      segment = onward
-    }
-    const flat = new Float32Array(chain.length * 3)
-    chain.forEach((n, i) => flat.set(at(n), i * 3))
-    const closed = chain[0] === chain[chain.length - 1]
-    const shape = classifyChain(flat, closed, diagonal)
-    for (let i = 0; i < flat.length; i++) points.push(flat[i])
-    offsets.push(points.length / 3)
-    kinds.push(shape.kind)
-    circles.push(...shape.circle)
-  }
-
-  for (const [node, links] of degree) {
-    if (links.length === 2) continue
-    corners.push(...at(node))
-    for (const s of links) if (!used[s]) walk(node, s)
-  }
-  for (let s = 0; s < segmentCount; s++) if (!used[s]) walk(segments[s * 2], s)
-
-  return {
-    points: Float32Array.from(points),
-    offsets: Uint32Array.from(offsets),
-    kinds: Uint8Array.from(kinds),
-    circles: Float32Array.from(circles),
-    corners: Float32Array.from(corners),
-  }
-}
-
-const NO_CIRCLE = [NaN, NaN, NaN, NaN, NaN, NaN, NaN]
-
-function classifyChain(p: Float32Array, closed: boolean, diagonal: number): { kind: number; circle: number[] } {
-  const n = p.length / 3
-  const tolerance = Math.max(diagonal * 1e-5, 1e-6)
-  if (!closed && isStraight(p, tolerance)) return { kind: EDGE_LINE, circle: NO_CIRCLE }
-  if (n < (closed ? 6 : 4)) return { kind: EDGE_CURVE, circle: NO_CIRCLE }
-  const circle = circumcircle(p, 0, Math.floor(n / 3), Math.floor((2 * n) / 3))
-  if (!circle) return { kind: EDGE_CURVE, circle: NO_CIRCLE }
-  const [cx, cy, cz, nx, ny, nz, r] = circle
-  const limit = Math.max(r * 2e-3, tolerance)
-  let sweep = 0
-  let px = p[0] - cx,
-    py = p[1] - cy,
-    pz = p[2] - cz
-  for (let i = 0; i < n; i++) {
-    const dx = p[i * 3] - cx,
-      dy = p[i * 3 + 1] - cy,
-      dz = p[i * 3 + 2] - cz
-    if (Math.abs(Math.hypot(dx, dy, dz) - r) > limit || Math.abs(dx * nx + dy * ny + dz * nz) > limit) {
-      return { kind: EDGE_CURVE, circle: NO_CIRCLE }
-    }
-    if (i > 0) sweep += Math.acos(Math.min(1, Math.max(-1, (dx * px + dy * py + dz * pz) / (r * r))))
-    px = dx
-    py = dy
-    pz = dz
-  }
-  if (closed) return { kind: EDGE_CIRCLE, circle }
-  return sweep > (10 * Math.PI) / 180 ? { kind: EDGE_ARC, circle } : { kind: EDGE_CURVE, circle: NO_CIRCLE }
-}
-
-function isStraight(p: Float32Array, tolerance: number) {
-  const n = p.length / 3
-  const dx = p[n * 3 - 3] - p[0],
-    dy = p[n * 3 - 2] - p[1],
-    dz = p[n * 3 - 1] - p[2]
-  const length = Math.hypot(dx, dy, dz)
-  if (length < tolerance) return false
-  for (let i = 1; i < n - 1; i++) {
-    const vx = p[i * 3] - p[0],
-      vy = p[i * 3 + 1] - p[1],
-      vz = p[i * 3 + 2] - p[2]
-    const cross = Math.hypot(vy * dz - vz * dy, vz * dx - vx * dz, vx * dy - vy * dx) / length
-    if (cross > tolerance * 10) return false
-  }
-  return true
-}
-
-function circumcircle(p: Float32Array, i0: number, i1: number, i2: number) {
-  const ax = p[i1 * 3] - p[i0 * 3],
-    ay = p[i1 * 3 + 1] - p[i0 * 3 + 1],
-    az = p[i1 * 3 + 2] - p[i0 * 3 + 2]
-  const bx = p[i2 * 3] - p[i0 * 3],
-    by = p[i2 * 3 + 1] - p[i0 * 3 + 1],
-    bz = p[i2 * 3 + 2] - p[i0 * 3 + 2]
-  const wx = ay * bz - az * by,
-    wy = az * bx - ax * bz,
-    wz = ax * by - ay * bx
-  const w2 = wx * wx + wy * wy + wz * wz
-  if (w2 < 1e-18) return null
-  const a2 = ax * ax + ay * ay + az * az
-  const b2 = bx * bx + by * by + bz * bz
-  const ux = (a2 * (by * wz - bz * wy) + b2 * (wy * az - wz * ay)) / (2 * w2)
-  const uy = (a2 * (bz * wx - bx * wz) + b2 * (wz * ax - wx * az)) / (2 * w2)
-  const uz = (a2 * (bx * wy - by * wx) + b2 * (wx * ay - wy * ax)) / (2 * w2)
-  const w = Math.sqrt(w2)
-  return [p[i0 * 3] + ux, p[i0 * 3 + 1] + uy, p[i0 * 3 + 2] + uz, wx / w, wy / w, wz / w, Math.hypot(ux, uy, uz)]
 }
 
 export function pruneTree(node: ModelNode, partCount: number): ModelNode | null {

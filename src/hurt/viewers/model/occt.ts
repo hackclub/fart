@@ -97,8 +97,23 @@ export function meshParams(bytes: number) {
   }
 }
 
+// The reader already hands over its own typed arrays; the copy is only for anything else.
+function floats(array: ArrayLike<number>) {
+  return array instanceof Float32Array ? array : Float32Array.from(array)
+}
+
+function integers(array: ArrayLike<number>) {
+  return array instanceof Uint32Array ? array : Uint32Array.from(array)
+}
+
+function faceRanges(faces: { first: number; last: number }[]) {
+  const ranges = new Uint32Array(faces.length * 2)
+  faces.forEach((face, i) => ranges.set([face.first, face.last], i * 2))
+  return ranges
+}
+
 export function partInput(mesh: OcctMesh, name: string, appearance?: (number | null)[] | null): PartInput | null {
-  const position = Float32Array.from(mesh.attributes.position.array)
+  const position = floats(mesh.attributes.position.array)
   if (position.length < 9) return null
   const all = mesh.brep_faces ?? []
   const colors = appearance?.length === all.length ? appearance : all.map((f) => packColor(f.color))
@@ -108,9 +123,9 @@ export function partInput(mesh: OcctMesh, name: string, appearance?: (number | n
     name,
     color: packColor(mesh.color) ?? (appearance?.every((c) => c === appearance[0]) ? appearance[0] : null),
     position,
-    normal: mesh.attributes.normal ? Float32Array.from(mesh.attributes.normal.array) : null,
-    index: mesh.index ? Uint32Array.from(mesh.index.array) : null,
-    faces: faceted ? null : Uint32Array.from(faces.flatMap((f) => [f.first, f.last])),
+    normal: mesh.attributes.normal ? floats(mesh.attributes.normal.array) : null,
+    index: mesh.index ? integers(mesh.index.array) : null,
+    faces: faceted ? null : faceRanges(faces),
     faceColors: faceted ? null : faces.map((f) => f.packed),
   }
 }
