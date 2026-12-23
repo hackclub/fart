@@ -34,15 +34,16 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem 0.75rem;
-  padding: 0.4rem 0.6rem;
+  gap: 0.25rem 0.75rem;
+  padding: 0.2rem 0.6rem;
   border-bottom: var(--border-hair) solid var(--hurt-line);
   min-width: 0;
 }
-.hurt__repo { display: grid; flex: 1 1 10rem; min-width: 0; line-height: 1.25; }
+.hurt__repo { display: flex; align-items: baseline; gap: 0.6rem; flex: 1 1 10rem; min-width: 0; }
 .hurt__repo a { color: var(--color-paper); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hurt__repo a:hover { text-decoration: underline; }
 .hurt__meta, .hurt__prep { font-weight: 400; color: var(--color-grey-3); font-size: 0.8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hurt__meta { flex-shrink: 1000; }
 .hurt__prep { margin-left: auto; }
 .hurt__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
 
@@ -82,8 +83,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.4rem 0.75rem;
-  padding: 0.35rem 0.6rem;
+  gap: 0.2rem 0.75rem;
+  padding: 0.15rem 0.6rem;
   background: var(--color-ground);
   border-bottom: var(--border-hair) solid var(--hurt-line);
 }
@@ -91,14 +92,14 @@
 .hurt-toolbar__title { color: var(--color-paper); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hurt-toolbar__meta { font-weight: 400; color: var(--color-grey-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hurt-toolbar__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem; }
-.hurt-toolbar__divider { width: var(--border-hair); height: 1.25rem; margin-inline: 0.25rem; background: var(--hurt-line); }
+.hurt-toolbar__divider { width: var(--border-hair); height: 1rem; margin-inline: 0.25rem; background: var(--hurt-line); }
 
 .hurt-tool {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  min-height: 1.9rem;
-  padding: 0.25rem 0.45rem;
+  min-height: 1.6rem;
+  padding: 0.1rem 0.35rem;
   background: transparent;
   color: var(--color-grey-1);
   border: var(--border-hair) solid transparent;
@@ -110,12 +111,12 @@
 .hurt-tool:hover:not(:disabled) { border-color: var(--hurt-line); color: var(--color-paper); }
 .hurt-tool.is-active, .hurt-tool.is-active:hover:not(:disabled) { background: var(--color-bone); color: var(--color-onwhite); border-color: var(--color-bone); }
 .hurt-tool:disabled { opacity: 0.35; cursor: not-allowed; }
-.hurt-tool--text { padding-inline: 0.6rem; }
+.hurt-tool--text { padding-inline: 0.5rem; }
 .hurt-tool--text[aria-pressed='false'] { border-color: var(--hurt-line); }
 .hurt-tool--text[aria-pressed='false']:hover:not(:disabled) { border-color: var(--color-bone); }
 .hurt-select {
-  min-height: 1.9rem;
-  padding: 0.2rem 0.4rem;
+  min-height: 1.6rem;
+  padding: 0.1rem 0.4rem;
   background: var(--color-ground);
   color: var(--color-bone);
   border: var(--border-hair) solid var(--hurt-line);

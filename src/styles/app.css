@@ -129,6 +129,7 @@ body {
 .repo-picker input { width: min(20rem, 40vw); padding: 0.3rem 0.5rem; background: var(--color-ink); color: var(--color-bone); border: var(--border-hair) solid var(--color-mid); font: inherit; font-weight: 400; }
 .repo-picker input::placeholder { color: var(--color-grey-3); }
 .repo-picker input:focus { outline: var(--border-ui) solid var(--color-bone); outline-offset: -2px; }
+.hurt__bar .fart-button, .hurt__bar .repo-picker input { padding: 0.1rem 0.5rem; font-size: 0.8125rem; }
 .repo-picker__error { flex-basis: 100%; color: var(--color-red-soft); font-weight: 400; }
 
 /* --- Home ---------------------------------------------------------------- */
@@ -156,7 +157,7 @@ body {
 
 /* --- Theme panel --------------------------------------------------------- */
 
-.theme { position: relative; }
+.theme { position: relative; display: flex; }
 .theme__panel {
   position: absolute;
   top: calc(100% + 0.4rem);
