@@ -7,6 +7,7 @@ const HEAP_LIMIT = 512 * 1024 * 1024
 const AHEAD_MS = 40
 const LEAST_MS = 150
 const MOST_MS = 700
+const REST_AFTER_MS = 50
 
 const FAILED: MeshedBody = { parts: [], failed: 1 }
 
@@ -156,7 +157,8 @@ export class BodyPool {
     if (this.#draining) return
     this.#draining = true
     let reader: Occt | null = null
-    for (let task = this.#queue.shift(); task && !this.#closed; task = this.#queue.shift())
+    let rested = performance.now()
+    for (let task = this.#queue.shift(); task && !this.#closed; task = this.#queue.shift()) {
       try {
         reader ??= await startOcct(await occtModule())
         task.resolve(meshBody(reader, task.job))
@@ -165,6 +167,11 @@ export class BodyPool {
         else task.resolve(FAILED)
         reader = null
       }
+      // Lets whoever is waiting for the bodies send them on.
+      if (performance.now() - rested < REST_AFTER_MS) continue
+      await new Promise((resolve) => setTimeout(resolve))
+      rested = performance.now()
+    }
     this.#draining = false
   }
 }
