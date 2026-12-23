@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ComponentType, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from 'react'
 import type { FileKind, FileSource, HurtFile, ViewerProps } from '../types'
 import { useLoad } from '../core/useLoad'
 import { looksLikeText } from '../core/text'
@@ -14,7 +14,7 @@ import ErrorBoundary from '../ui/ErrorBoundary'
 
 type LoadableViewer = ComponentType<ViewerProps> & { preload: () => Promise<unknown> }
 
-// A viewer that is already loaded draws at once; React.lazy alone would show its fallback for at least 300 ms.
+// A viewer draws as soon as its code is there; React.lazy would show its fallback for at least 300 ms.
 function viewer(load: () => Promise<{ default: ComponentType<ViewerProps> }>): LoadableViewer {
   let loaded: ComponentType<ViewerProps> | null = null
   const preload = () =>
@@ -22,10 +22,17 @@ function viewer(load: () => Promise<{ default: ComponentType<ViewerProps> }>): L
       loaded = module.default
       return module
     })
-  const Lazy = lazy(preload)
   const View = (props: ViewerProps) => {
-    const [Current] = useState(() => loaded ?? Lazy)
-    return <Current {...props} />
+    const [state, setState] = useState(() => ({ Current: loaded, error: null as unknown }))
+    useEffect(() => {
+      if (state.Current) return
+      preload().then(
+        () => setState({ Current: loaded, error: null }),
+        (error: unknown) => setState({ Current: null, error }),
+      )
+    }, [])
+    if (state.error) throw state.error
+    return state.Current ? <state.Current {...props} /> : <Loading message="Loading viewer" />
   }
   return Object.assign(View, { preload })
 }
