@@ -7,6 +7,7 @@ import {
   type ModelPart,
   type PartInput,
 } from '../model/analyze'
+import type { OnPartial } from '../model/partial'
 import { Blend, parseHeader, unpack } from './dna'
 import { readScene, type Matrix, type SceneObject } from './scene'
 
@@ -29,16 +30,20 @@ interface Template {
   scale: number
 }
 
-export async function readBlend({ bytes }: Record<string, unknown>, progress: (message: string) => void) {
+export async function readBlend(
+  { bytes }: Record<string, unknown>,
+  progress: (message: string) => void,
+  partial: OnPartial,
+) {
   try {
-    return await read(new Uint8Array(bytes as ArrayBuffer), progress)
+    return await read(new Uint8Array(bytes as ArrayBuffer), progress, partial)
   } catch (error) {
     if (error instanceof Error && !(error instanceof TypeError || error instanceof RangeError)) throw error
     throw new Error(DAMAGED)
   }
 }
 
-async function open(bytes: Uint8Array, progress: (message: string) => void) {
+async function open(bytes: Uint8Array, progress: (message: string) => void, partial: OnPartial) {
   progress('Unpacking')
   const unpacked = await unpack(bytes, RAW_LIMIT).catch(() => {
     throw new Error("This .blend file's compressed data is damaged.")
@@ -46,13 +51,14 @@ async function open(bytes: Uint8Array, progress: (message: string) => void) {
   const blend = new Blend(unpacked.data, parseHeader(unpacked.data), unpacked.compression, unpacked.truncated)
   const info = [{ label: 'Blender', value: blend.versionLabel }]
   const base = { unit: 'm' as const, upAxis: 'z' as const, preview: blend.thumbnail(), info }
+  partial({ preview: base.preview, info })
   if (!blend.readable) return { base, scene: null }
   progress('Reading the scene')
   return { base, scene: readScene(blend, MAX_TRIANGLES * 2) }
 }
 
-async function read(bytes: Uint8Array, progress: (message: string) => void) {
-  const { base, scene } = await open(bytes, progress)
+async function read(bytes: Uint8Array, progress: (message: string) => void, partial: OnPartial) {
+  const { base, scene } = await open(bytes, progress, partial)
   const { info } = base
   if (!scene)
     return finishModel(
