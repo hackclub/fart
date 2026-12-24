@@ -5,6 +5,9 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { compileBoard } from './compile'
 import type { Board } from './model'
 import { buildBoard, FINISHES, MASKS, type BoardScene } from './board3d'
+import { attachSpaceMouse } from '../spacemouse'
+import SpaceMouseButton from '../spacemouse/SpaceMouseButton'
+import { Tilt } from '../spacemouse/view'
 import { useEscape } from '../ui/useEscape'
 
 type Preset = 'angle' | 'top' | 'bottom'
@@ -79,7 +82,12 @@ export default function Board3D({ board, views }: { board: Board; views?: ReactN
         if (moving) render()
       })
     }
-    controls.addEventListener('change', render)
+    const up = camera.up.clone()
+    const tilt = new Tilt(up, () => controls, render)
+    controls.addEventListener('change', () => {
+      tilt.follow()
+      render()
+    })
 
     const view = (preset: Preset) => {
       const distance = (size / 2 / Math.tan((camera.fov * Math.PI) / 360)) * 1.25
@@ -89,6 +97,7 @@ export default function Board3D({ board, views }: { board: Board; views?: ReactN
           : preset === 'bottom'
             ? new THREE.Vector3(0, -0.0001, -distance)
             : new THREE.Vector3(0, -distance * 0.75, distance * 0.75)
+      tilt.reset()
       camera.position.copy(at)
       controls.target.set(0, 0, 0)
       camera.lookAt(0, 0, 0)
@@ -125,9 +134,29 @@ export default function Board3D({ board, views }: { board: Board; views?: ReactN
     renderer.domElement.addEventListener('pointerdown', onDown)
     renderer.domElement.addEventListener('pointerup', onUp)
 
+    const surfaces = new THREE.Raycaster()
+    const detach = attachSpaceMouse({
+      element: host,
+      camera,
+      target: controls.target,
+      up,
+      bounds: new THREE.Box3().setFromObject(built.group),
+      hit: (ray) => {
+        surfaces.ray.copy(ray)
+        return surfaces.intersectObjects(built.group.children.filter((child) => child.visible))[0]?.point ?? null
+      },
+      moved: () => {
+        tilt.hold()
+        render()
+      },
+      fit: () => view('angle'),
+    })
+
     api.current = { scene: built, view, render }
     return () => {
       api.current = null
+      detach()
+      tilt.dispose()
       cancelAnimationFrame(frame)
       observer.disconnect()
       renderer.domElement.removeEventListener('pointerdown', onDown)
@@ -170,6 +199,7 @@ export default function Board3D({ board, views }: { board: Board; views?: ReactN
           </div>
         )}
         <div className="hurt-pcb__corner">
+          <SpaceMouseButton className="hurt-pcb__chip" />
           <button type="button" className="hurt-pcb__chip" onClick={() => api.current?.view('top')}>
             Top
           </button>

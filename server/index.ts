@@ -311,6 +311,7 @@ function unchanged(req: IncomingMessage, tag: string) {
 
 // Worker scripts and wasm under /assets are served without a CSP, which is what lets the
 // OpenCascade worker use eval (Emscripten embind) while the page itself cannot.
+// 127.51.68.120 is 3Dconnexion's driver on the visitor's own computer.
 function contentSecurityPolicy(html: string) {
   const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
     (m) => `'sha256-${createHash('sha256').update(m[1]).digest('base64')}'`,
@@ -326,7 +327,7 @@ function contentSecurityPolicy(html: string) {
     "font-src 'self' data: https://cdn.fontshare.com",
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob: https:",
-    "connect-src 'self' blob: https://raw.githubusercontent.com https://media.githubusercontent.com https://gitlab.com https://codeberg.org",
+    "connect-src 'self' blob: https://raw.githubusercontent.com https://media.githubusercontent.com https://gitlab.com https://codeberg.org https://127.51.68.120:* wss://127.51.68.120:*",
   ].join('; ')
 }
 

@@ -12,6 +12,7 @@ FART started as the file viewer reviewers use in [Fabricate](https://fabricate.h
 - The Node server (`server/`) serves the built app and a small JSON API that reads file lists, commits and diffs from each host's API (`server/github.ts`, `gitlab.ts`, `forgejo.ts`, picked by `server/repos.ts`), with an in-memory cache and per-IP rate limits. Only public repositories are opened. Repositories on other hosts answer at `/api/repos/<host>/<path>/-/<action>`.
 - STEP files are read in pieces on several workers (`src/hurt/viewers/model/step/`). STEP/IGES/BREP files too large for the in-browser OpenCascade reader are converted to GLB on the server by `vendor/step2glb`, one at a time, under a memory cap (`CONVERT_MEMORY_MB`, 3 GB by default).
 - **Checks** in the KiCad viewer runs KiCad's own DRC and ERC (`kicad-cli`) on the design. The server (`server/checks.ts`) downloads the board, schematic sheets, `.kicad_pro` and `.kicad_dru`, one design at a time, and posts them to the KiCad worker (`server/kicad.ts`), which runs in its own deployment and keeps each report for a week. Library checks are dropped, because the worker has no KiCad libraries.
+- A 3Dconnexion SpaceMouse moves models and 3D boards (`src/hurt/spacemouse/`). Chromium on Windows reads it as a gamepad, and on Linux too if the system counts it as a joystick. On a Mac it goes through 3DxWare's local service at `127.51.68.120`, which the CSP allows: Safari connects by itself, and Chromium shows a SpaceMouse button first because connecting makes it ask for permission.
 
 ## Themes
 

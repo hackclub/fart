@@ -27,6 +27,8 @@ import {
 import type { ModelData, ModelHistory, ModelPartial, ModelPreview, ModelUnit, PartLook } from './analyze'
 import { NoGeometry, SavedPreview } from '../blender/Extras'
 import { useEscape } from '../../ui/useEscape'
+import { attachSpaceMouse } from '../../spacemouse'
+import SpaceMouseButton from '../../spacemouse/SpaceMouseButton'
 import { markOnce } from '../../core/marks'
 
 type Mode = 'select' | 'measure' | 'hide'
@@ -110,7 +112,11 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
   useEffect(() => {
     const created = new ModelScene(stage.current!, overlay.current!)
     setScene(created)
-    return () => created.dispose()
+    const detach = attachSpaceMouse(created.spaceView())
+    return () => {
+      detach()
+      created.dispose()
+    }
   }, [])
 
   useEffect(() => {
@@ -615,6 +621,7 @@ export default function ModelViewer({ file, source, actions }: ViewerProps & { a
             >
               {up.toUpperCase()} up
             </button>
+            <SpaceMouseButton className="hurt-tool hurt-tool--text" />
             <ToolDivider />
             <ToolButton icon="edges" label="Edges" shortcut="E" active={edges} onClick={() => setEdges((v) => !v)} />
             <ToolButton icon="xray" label="X-ray" shortcut="X" active={xray} onClick={() => setXray((v) => !v)} />

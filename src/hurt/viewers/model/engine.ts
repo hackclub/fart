@@ -19,6 +19,7 @@ import { batchLines, batchSurfaces, place, show, type Slot } from './batch'
 import { faceOfTriangle } from './measure'
 import { openSearchTree, searchTree } from './search'
 import { findShared, patchCaps, returnStage, takeStage, type Stage } from './stage'
+import { Tilt, type SpaceView } from '../../spacemouse/view'
 import { THEME_EVENT, themeColor } from '../../ui/themeColor'
 
 export interface PartView {
@@ -108,6 +109,12 @@ export class ModelScene {
   onDrag: ((ray: THREE.Ray, event: PointerEvent) => void) | null = null
   onDragEnd: (() => void) | null = null
 
+  readonly #up = new THREE.Vector3(0, 1, 0)
+  readonly #tilt = new Tilt(
+    this.#up,
+    () => this.controls,
+    () => this.render(),
+  )
   readonly #stage: Stage = takeStage()
   readonly #container: HTMLElement
   readonly #overlay: HTMLElement
@@ -394,6 +401,7 @@ export class ModelScene {
     this.#jointMaterial.dispose()
     this.#sketchMaterial.dispose()
     ;(this.#grid as THREE.GridHelper | null)?.dispose()
+    this.#tilt.dispose()
     this.controls.dispose()
     const canvas = this.renderer.domElement
     canvas.removeEventListener('pointerdown', this.#handleDown, { capture: true })
@@ -467,9 +475,8 @@ export class ModelScene {
 
   setUp(axis: 'y' | 'z') {
     this.upAxis = axis
-    const up = axis === 'z' ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0)
-    this.#perspective.up.copy(up)
-    this.#orthographic.up.copy(up)
+    this.#up.set(0, axis === 'z' ? 0 : 1, axis === 'z' ? 1 : 0)
+    this.#tilt.reset()
     this.controls.dispose()
     this.controls = this.#makeControls(this.camera, this.controls.target)
     this.#updateGrid()
@@ -481,6 +488,7 @@ export class ModelScene {
     if (next === this.camera) return
     next.position.copy(this.camera.position)
     next.quaternion.copy(this.camera.quaternion)
+    next.up.copy(this.camera.up)
     const target = this.controls.target.clone()
     this.camera.remove(this.#light)
     this.camera = next
@@ -489,6 +497,31 @@ export class ModelScene {
     this.controls = this.#makeControls(next, target)
     this.#syncOrthographic()
     this.render()
+  }
+
+  spaceView(): SpaceView {
+    const scene = this
+    return {
+      element: this.#container,
+      up: this.#up,
+      bounds: this.bounds,
+      get camera() {
+        return scene.camera
+      },
+      get target() {
+        return scene.controls.target
+      },
+      hit: (ray) => {
+        this.#raycaster.ray.copy(ray)
+        return this.#firstHit()?.point ?? null
+      },
+      moved: () => {
+        this.#moved = true
+        this.#tilt.hold()
+        this.render()
+      },
+      fit: () => this.fit(this.selected.size ? [...this.selected] : undefined),
+    }
   }
 
   setHidden(hidden: Set<number>) {
@@ -668,6 +701,10 @@ export class ModelScene {
 
   pick(clientX: number, clientY: number): Hit | null {
     this.ray(clientX, clientY)
+    return this.#firstHit()
+  }
+
+  #firstHit(): Hit | null {
     const clipped = this.#clipping.length > 0
     ;(this.#raycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = !clipped
     let best: Hit | null = null
@@ -819,7 +856,10 @@ export class ModelScene {
   }
 
   #makeControls(camera: THREE.Camera, target?: THREE.Vector3) {
+    const tilted = camera.up.clone()
+    camera.up.copy(this.#up)
     const controls = new OrbitControls(camera, this.renderer.domElement)
+    camera.up.copy(tilted)
     controls.enableDamping = false
     controls.zoomToCursor = true
     controls.screenSpacePanning = true
@@ -828,6 +868,7 @@ export class ModelScene {
     controls.addEventListener('end', () => (this.#gesture = false))
     controls.addEventListener('change', () => {
       if (this.#gesture) this.#moved = true
+      this.#tilt.follow()
       this.render()
     })
     controls.update()
@@ -835,8 +876,10 @@ export class ModelScene {
   }
 
   #place(center: THREE.Vector3, direction: THREE.Vector3, distance: number, radius: number) {
+    this.#tilt.reset()
     this.controls.target.copy(center)
     for (const camera of [this.#perspective, this.#orthographic]) {
+      camera.up.copy(this.#up)
       camera.position.copy(center).addScaledVector(direction, distance)
       camera.near = Math.max(distance / 1000, 1e-4)
       camera.far = distance + radius * 50
